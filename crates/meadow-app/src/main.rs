@@ -1,5 +1,8 @@
 //! Meadow — a fast Minecraft terrain editor.
 
+// Hide the console window on Windows in release builds; debug builds keep it for log output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod brush_icons;
 mod dialogs;
