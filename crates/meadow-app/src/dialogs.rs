@@ -1983,6 +1983,21 @@ impl MeadowApp {
                 ui.end_row();
             });
             ui.heading("2D map");
+            egui::Grid::new("pref_2d").num_columns(2).show(ui, |ui| {
+                ui.label("Brush overlay");
+                ui.horizontal(|ui| {
+                    let mut pct = (s.brush_overlay * 100.0).round();
+                    if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix(" %")).on_hover_text("Opacity of the brush picture drawn under the mouse while a brush tool is selected. 0 % turns it off.").changed() {
+                        s.brush_overlay = pct / 100.0;
+                    }
+                    egui::color_picker::color_edit_button_srgb(ui, &mut s.brush_overlay_color).on_hover_text("Overlay colour");
+                    if ui.small_button("Default").clicked() {
+                        s.brush_overlay = 0.10;
+                        s.brush_overlay_color = [0, 0, 0];
+                    }
+                });
+                ui.end_row();
+            });
             ui.label(RichText::new("Grid, contours, background and light are under View › Configure view (Ctrl+V).").small().weak());
             ui.heading("Files");
             egui::Grid::new("pref_files").num_columns(2).show(ui, |ui| {

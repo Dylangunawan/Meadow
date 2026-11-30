@@ -1,6 +1,7 @@
 //! Meadow's core: the world model (tiles, dimensions, layers, terrain), editing operations,
 //! custom masks, height map import/resampling, custom objects and decoration placement.
 
+pub mod brushes;
 pub mod decorate;
 pub mod dimension;
 pub mod heightmap;

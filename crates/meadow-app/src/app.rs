@@ -138,6 +138,7 @@ pub struct MeadowApp {
     /// The pointer was over the 3D view last frame (keys go to the 3D view).
     pub hover_3d: bool,
     last_shortcut_frame: u64,
+    pub brush_icons: crate::brush_icons::BrushIcons,
     pub defs_gen: u64,
     pub dialogs: Dialogs,
     pub export_job: Option<ExportJob>,
@@ -186,6 +187,7 @@ impl MeadowApp {
             stroke: Stroke::default(),
             hover_3d: false,
             last_shortcut_frame: u64::MAX,
+            brush_icons: Default::default(),
             defs_gen: 1,
             dialogs: Dialogs::default(),
             export_job: None,
@@ -974,6 +976,12 @@ impl MeadowApp {
             }
             self.frame_map = false;
         }
+        // The brush picture under the cursor (Preferences > 2D map > Brush overlay).
+        let brush_overlay = (self.tool.uses_brush() && self.settings.brush_overlay > 0.0).then(|| {
+            let tex = self.brush_icons.overlay(ui.ctx(), crate::brush_icons::BrushKind::of(&self.brush));
+            let [r, g, b] = self.settings.brush_overlay_color;
+            (tex.id(), egui::Color32::from_rgba_unmultiplied(r, g, b, (self.settings.brush_overlay.clamp(0.0, 1.0) * 255.0).round() as u8))
+        });
         let kind = self.dim;
         let Some(dim) = self.world.dimension(kind) else { return };
         let action = self.map.ui(
@@ -988,6 +996,7 @@ impl MeadowApp {
                 click_tool: self.tool.is_click(),
                 tool_active: self.tool != ToolChoice::None,
                 brush_tool: self.tool.uses_brush(),
+                brush_overlay,
             },
         );
         match action {

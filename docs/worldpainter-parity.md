@@ -182,9 +182,15 @@ Custom brushes are greyscale images, loaded from a "custom brushes" folder and s
 (−180°…180°, Alt+wheel in 15° steps). There is **no radius slider**: radius comes from the wheel and shows in
 the status bar.
 
-Meadow today: a shape toggle plus a separate falloff dropdown (Smooth/Linear/Sharp/Constant), a radius
-slider, intensity 0.01–1 and a roughness slider. Change to the grid above, with the exact formulas, bitmap and
-custom-image brushes, and rotation. Roughness can stay as a Meadow extra in Brush Settings.
+Each button's picture is drawn from the brush itself: a 32×32 image (scaled with the UI) whose alpha is the
+brush strength, black on light themes and light grey (0xD0D0D0) on dark ones. Only the selected bitmap
+brush's picture is shown rotated. On the map, bitmap brushes are outlined as a square with an arrow marking
+the image's top edge.
+
+Meadow now: ✅ the same grid, order, names, formulas and button pictures. ✅ Noise and Cracks bitmap brushes
+(Meadow generates its own images rather than shipping WorldPainter's). ✅ Rotation of square and bitmap
+brushes. ✅ Bitmap outline with arrow. Meadow extras: a faint brush picture under the cursor (Preferences ›
+2D map › Brush overlay, 10 % by default), the radius slider and Roughness. ☐ Custom-image brush folders.
 
 ## 6. Tool Settings (filters)
 
@@ -334,8 +340,8 @@ Status as of the `claude/worldpainter-parity` branch: ✅ done, ◐ partly done,
    Configure view dialog, WorldPainter status bar wording.
 3. ◐ **Paint model and tools** (§4, §5, §6): done: Spray Paint / Pencil / Fill / Flood / Flood Lava /
    Sponge / Height / Flatten / Smooth / Spawn, the paint selection model, brush grid with WorldPainter's
-   falloffs, rotation, intensity values, nibble-layer paint rules and the default theme (§11) for
-   right-click resets. To do: Raise Mountain, pyramids, eyedropper, Text, the full filter row, bitmap brushes,
+   falloffs, button pictures and the Noise/Cracks bitmap brushes, rotation, intensity values, nibble-layer paint rules and the default theme (§11) for
+   right-click resets. To do: Raise Mountain, pyramids, eyedropper, Text, the full filter row, custom brush folders,
    Apply theme.
 4. ☐ **Layout** (§3, §7): dock sides and tabs, toolbar, Info panel, terrain grid order,
    biome grid, annotations panel, solo checkboxes.
