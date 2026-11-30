@@ -159,6 +159,8 @@ pub struct MapUi<'a> {
     pub tool_active: bool,
     /// The tool uses the brush (draw the outline).
     pub brush_tool: bool,
+    /// Picture of the brush (white, unrotated) and the tint to draw it with under the cursor.
+    pub brush_overlay: Option<(egui::TextureId, Color32)>,
 }
 
 const ANNOTATION_COLORS: [[u8; 3]; 16] = [
@@ -403,21 +405,34 @@ impl Map2D {
             self.hover = Some((wx.floor() as i32, wy.floor() as i32));
             if o.tool_active && o.brush_tool {
                 let r = (o.brush.radius.max(0.5) * self.ppb(ppp)).max(1.0);
-                let pts: Vec<Pos2> = match o.brush.shape {
-                    BrushShape::Circle => (0..=96).map(|k| {
+                let rotation = if o.brush.shape.rotates() { o.brush.rotation.to_radians() } else { 0.0 };
+                let (s, cs) = rotation.sin_cos();
+                // (x, y) in brush units (-1..1) to screen, rotated with the brush.
+                let at = |x: f32, y: f32| p + Vec2::new(x * cs - y * s, x * s + y * cs) * r;
+                // The brush picture, faintly, so you can see its falloff (Preferences).
+                if let Some((tex, tint)) = o.brush_overlay {
+                    let mut mesh = egui::Mesh::with_texture(tex);
+                    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                        mesh.vertices.push(egui::epaint::Vertex { pos: at(x, y), uv: Pos2::new((x + 1.0) / 2.0, (y + 1.0) / 2.0), color: tint });
+                    }
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(0, 2, 3);
+                    painter.add(Shape::mesh(mesh));
+                }
+                let square = || [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].iter().map(|&(x, y)| at(x, y)).collect::<Vec<Pos2>>();
+                let mut outlines: Vec<Vec<Pos2>> = match o.brush.shape {
+                    BrushShape::Circle => vec![(0..=96).map(|k| {
                         let a = k as f32 / 96.0 * std::f32::consts::TAU;
                         p + Vec2::new(a.cos(), a.sin()) * r
-                    }).collect(),
-                    BrushShape::Square => {
-                        let (s, cs) = o.brush.rotation.to_radians().sin_cos();
-                        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]
-                            .iter()
-                            .map(|(x, y)| p + Vec2::new(x * cs - y * s, x * s + y * cs) * r)
-                            .collect()
-                    }
+                    }).collect()],
+                    BrushShape::Square => vec![square()],
+                    // WorldPainter marks which way is up on a bitmap brush with an arrow.
+                    BrushShape::Bitmap(_) => vec![square(), vec![at(0.0, -1.0), at(-0.5, -0.5), at(0.5, -0.5), at(0.0, -1.0)]],
                 };
-                painter.add(Shape::line(pts.clone(), black));
-                painter.extend(Shape::dashed_line(&pts, white, 4.0, 6.0));
+                for pts in outlines.drain(..) {
+                    painter.add(Shape::line(pts.clone(), black));
+                    painter.extend(Shape::dashed_line(&pts, white, 4.0, 6.0));
+                }
             }
         }
 

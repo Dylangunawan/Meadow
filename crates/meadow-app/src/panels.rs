@@ -3,7 +3,6 @@
 use eframe::egui::{self, Color32, RichText};
 use meadow_core::layer::{DataSize, GroundCoverSettings, LayerDef, LayerId, LayerKind, ObjectLayerSettings, PlantLayerSettings, TerrainOverlaySettings};
 use meadow_core::mask::{CustomMask, MaskNode};
-use meadow_core::ops::{BrushShape, Falloff};
 
 use crate::app::{MeadowApp, PaintKind, ToolChoice};
 
@@ -88,23 +87,33 @@ impl MeadowApp {
         }
     }
 
-    /// WorldPainter's brush palette (falloff x shape) and brush settings.
+    /// WorldPainter's brush palette (pictures of each brush, three per row) and brush settings.
     pub fn panel_brush(&mut self, ui: &mut egui::Ui) {
-        egui::Grid::new("brushes").num_columns(2).spacing([4.0, 4.0]).show(ui, |ui| {
-            for f in Falloff::ALL {
-                for shape in [BrushShape::Circle, BrushShape::Square] {
-                    let selected = self.brush.falloff == f && self.brush.shape == shape;
-                    let label = format!("{} {}", f.name(), if shape == BrushShape::Circle { "circle" } else { "square" });
-                    let w = (ui.available_width() / 2.0 - 4.0).max(70.0);
-                    let r = ui.add_sized([w, 22.0], egui::Button::selectable(selected, label));
-                    if r.clicked() {
-                        self.brush.falloff = f;
-                        self.brush.shape = shape;
+        use crate::brush_icons::{BrushKind, PALETTE};
+        const ICON: f32 = 32.0;
+        let ctx = ui.ctx().clone();
+        let px = (ICON * ctx.pixels_per_point()).round() as usize;
+        let dark = ui.visuals().dark_mode;
+        let current = BrushKind::of(&self.brush);
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
+            egui::Grid::new("brushes").num_columns(3).spacing([2.0, 2.0]).show(ui, |ui| {
+                for (i, kind) in PALETTE.into_iter().enumerate() {
+                    let selected = kind == current;
+                    // Like WorldPainter, only the selected bitmap brush is drawn rotated.
+                    let rotation = if selected && kind.is_bitmap() { self.brush.rotation } else { 0.0 };
+                    let tex = self.brush_icons.thumbnail(&ctx, kind, rotation, px, dark);
+                    let image = egui::Image::new(&tex).fit_to_exact_size(egui::vec2(ICON, ICON));
+                    if ui.add(egui::Button::image(image).selected(selected)).on_hover_text(kind.name()).clicked() {
+                        kind.apply_to(&mut self.brush);
+                    }
+                    if i % 3 == 2 {
+                        ui.end_row();
                     }
                 }
-                ui.end_row();
-            }
+            });
         });
+        ui.label(RichText::new(current.name()).small().weak());
         ui.separator();
         egui::Grid::new("brush_settings").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Intensity");

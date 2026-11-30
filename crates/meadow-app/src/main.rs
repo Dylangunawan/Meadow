@@ -1,6 +1,7 @@
 //! Meadow — a fast Minecraft terrain editor.
 
 mod app;
+mod brush_icons;
 mod dialogs;
 mod jobs;
 mod map2d;

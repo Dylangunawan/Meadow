@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
+pub use crate::brushes::BitmapBrush;
 use crate::dimension::Dimension;
 use crate::layer::LayerId;
 use crate::mask::CustomMask;
@@ -16,14 +17,24 @@ use crate::noise::{fbm2, hash2, hash3, unit};
 use crate::terrain::TerrainId;
 use crate::theme::Theme;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BrushShape {
     Circle,
     Square,
+    /// A greyscale image stretched over the brush's square (WorldPainter's bitmap brushes). The
+    /// falloff isn't used.
+    Bitmap(BitmapBrush),
+}
+
+impl BrushShape {
+    /// Whether the brush looks different when rotated.
+    pub fn rotates(self) -> bool {
+        self != BrushShape::Circle
+    }
 }
 
 /// Brush falloff profiles, as in WorldPainter's brush palette.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Falloff {
     Constant,
     Linear,
@@ -80,7 +91,7 @@ pub struct Brush {
     pub falloff: Falloff,
     /// 0 = smooth edges, 1 = very noisy edges/strength.
     pub roughness: f32,
-    /// Rotation in degrees (affects square brushes).
+    /// Rotation in degrees (affects square and bitmap brushes).
     #[serde(default)]
     pub rotation: f32,
 }
@@ -98,24 +109,46 @@ impl Brush {
         self.falloff_strength(dx, dy, wx, wy) * self.intensity
     }
 
+    /// Half-size of the square the brush can touch: the radius, or more for a rotated square or
+    /// bitmap (WorldPainter's "effective radius").
+    pub fn extent(&self) -> f32 {
+        if self.shape.rotates() && self.rotation % 90.0 != 0.0 {
+            let (s, c) = self.rotation.to_radians().sin_cos();
+            self.radius * (s.abs() + c.abs())
+        } else {
+            self.radius
+        }
+    }
+
     /// Strength without intensity ("full strength" in WorldPainter terms).
     #[inline]
     pub fn falloff_strength(&self, dx: f32, dy: f32, wx: i32, wy: i32) -> f32 {
         let r = self.radius.max(0.5);
-        let (dx, dy) = if self.rotation != 0.0 && self.shape == BrushShape::Square {
+        let (dx, dy) = if self.rotation != 0.0 && self.shape.rotates() {
             let (s, c) = (-self.rotation.to_radians()).sin_cos();
             (dx * c - dy * s, dx * s + dy * c)
         } else {
             (dx, dy)
         };
-        let d = match self.shape {
-            BrushShape::Circle => (dx * dx + dy * dy).sqrt() / r,
-            BrushShape::Square => dx.abs().max(dy.abs()) / r,
+        let f = match self.shape {
+            BrushShape::Circle | BrushShape::Square => {
+                let d = match self.shape {
+                    BrushShape::Circle => (dx * dx + dy * dy).sqrt() / r,
+                    _ => dx.abs().max(dy.abs()) / r,
+                };
+                if d > 1.0 {
+                    return 0.0;
+                }
+                self.falloff.at(d)
+            }
+            BrushShape::Bitmap(b) => {
+                let f = b.sample(dx / r, dy / r);
+                if f <= 0.0 {
+                    return 0.0;
+                }
+                f
+            }
         };
-        if d > 1.0 {
-            return 0.0;
-        }
-        let f = self.falloff.at(d);
         if self.roughness > 0.0 {
             let n = (fbm2(0x9e37, wx as f32 / 8.0, wy as f32 / 8.0, 3) + 1.0) * 0.5;
             (f * (1.0 - self.roughness + self.roughness * n * 2.0)).clamp(0.0, 1.0)
@@ -214,7 +247,7 @@ pub struct Stroke {
 /// Apply a tool at (cx, cy). `dt` is the time step in seconds for continuous tools (use 1.0 for
 /// single applications such as scripts).
 pub fn apply(dim: &mut Dimension, tool: &Tool, brush: &Brush, cx: f32, cy: f32, dt: f32, mask: Option<&CustomMask>, stroke: &mut Stroke) {
-    let r = brush.radius.ceil() as i32 + 1;
+    let r = brush.extent().ceil() as i32 + 1;
     let (x0, y0) = (cx.floor() as i32 - r, cy.floor() as i32 - r);
     let (x1, y1) = (cx.floor() as i32 + r + 1, cy.floor() as i32 + r + 1);
     let w = (x1 - x0) as usize;
@@ -732,6 +765,24 @@ mod tests {
         let sq = Brush { radius: 10.0, shape: BrushShape::Square, rotation: 45.0, falloff: Falloff::Constant, ..Default::default() };
         assert_eq!(sq.falloff_strength(9.0, 9.0, 0, 0), 0.0);
         assert_eq!(sq.falloff_strength(13.0, 0.0, 0, 0), 1.0);
+        assert!((sq.extent() - 10.0 * std::f32::consts::SQRT_2).abs() < 1e-3);
+        // A rotated square's corner is painted even though it lies beyond the radius.
+        let mut d = dim();
+        let b = Brush { intensity: 1.0, ..sq };
+        apply(&mut d, &Tool::Raise, &b, 0.5, 0.5, 1.0, None, &mut Stroke::default());
+        assert!(d.height(13, 0) > d.height(30, 0));
+    }
+
+    #[test]
+    fn bitmap_brushes_follow_their_image_and_rotate() {
+        let b = Brush { radius: 50.0, shape: BrushShape::Bitmap(BitmapBrush::Cracks), ..Default::default() };
+        // Outside the square: nothing. Inside: the image.
+        assert_eq!(b.falloff_strength(51.0, 0.0, 0, 0), 0.0);
+        let img = |dx: f32, dy: f32| BitmapBrush::Cracks.sample(dx / 50.0, dy / 50.0);
+        assert!((b.falloff_strength(12.0, -20.0, 0, 0) - img(12.0, -20.0)).abs() < 1e-6);
+        // Rotating by 90 degrees moves the image's north edge to the east.
+        let r = Brush { rotation: 90.0, ..b };
+        assert!((r.falloff_strength(20.0, 12.0, 0, 0) - img(12.0, -20.0)).abs() < 1e-3);
     }
 
     #[test]

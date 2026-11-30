@@ -89,6 +89,9 @@ pub struct Settings {
     pub light: crate::map2d::LightOrigin,
     pub show_biomes: bool,
     pub show_layer_overlays: bool,
+    /// Opacity (0..1) of the brush picture drawn under the cursor; 0 turns it off.
+    pub brush_overlay: f32,
+    pub brush_overlay_color: [u8; 3],
     /// Path of the Minecraft jar the block colours were last imported from.
     pub colors_from_jar: Option<PathBuf>,
     /// Whether Meadow already offered to import colours from an installed Minecraft.
@@ -137,6 +140,8 @@ impl Default for Settings {
             light: crate::map2d::LightOrigin::NorthWest,
             show_biomes: false,
             show_layer_overlays: true,
+            brush_overlay: 0.10,
+            brush_overlay_color: [0, 0, 0],
             colors_from_jar: None,
             colors_auto_checked: false,
             recent_files: Vec::new(),
