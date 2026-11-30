@@ -80,8 +80,47 @@ impl LightOrigin {
 }
 
 /// Everything that affects how tiles look (hashed into the texture cache key).
+/// WorldPainter's terrain display modes (the drop-down next to Terrain in the Layers panel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum TerrainMode {
+    /// Terrain colours.
+    #[default]
+    Terrain,
+    /// Height as a colour ramp (blue under water, green, yellow, brown, white).
+    HeightRamp,
+    /// Height as grey, black at the bottom of the world to white at the top.
+    Greyscale,
+}
+
+impl TerrainMode {
+    pub const ALL: [TerrainMode; 3] = [TerrainMode::Terrain, TerrainMode::HeightRamp, TerrainMode::Greyscale];
+    pub fn name(self) -> &'static str {
+        match self {
+            TerrainMode::Terrain => "Show terrain",
+            TerrainMode::HeightRamp => "Height (colour ramp)",
+            TerrainMode::Greyscale => "Height (greyscale)",
+        }
+    }
+}
+
+/// Colour of a height on WorldPainter-like ramp around the water level.
+fn ramp(h: i32, water: i32, min_y: i32, max_y: i32) -> [i32; 3] {
+    let lerp = |a: [i32; 3], b: [i32; 3], t: f32| [0, 1, 2].map(|k| a[k] + ((b[k] - a[k]) as f32 * t.clamp(0.0, 1.0)) as i32);
+    if h < water {
+        let t = (h - min_y) as f32 / (water - min_y).max(1) as f32;
+        lerp([0, 0, 96], [96, 160, 255], t)
+    } else {
+        let t = (h - water) as f32 / (max_y - water).max(1) as f32;
+        let stops: [[i32; 3]; 5] = [[48, 160, 48], [200, 200, 64], [150, 100, 50], [140, 140, 140], [255, 255, 255]];
+        let f = t * 4.0;
+        let k = (f.floor() as usize).min(3);
+        lerp(stops[k], stops[k + 1], f - k as f32)
+    }
+}
+
 #[derive(Clone)]
 pub struct MapStyle {
+    pub terrain_mode: TerrainMode,
     pub light: LightOrigin,
     /// Multiplier on WorldPainter's shading (1.0 = identical).
     pub hillshade: f32,
@@ -100,6 +139,7 @@ impl MapStyle {
         let mut h: u64 = 0xcbf29ce484222325;
         let mut mix = |v: u64| h = (h ^ v).wrapping_mul(0x100000001b3);
         mix(self.light as u64);
+        mix(self.terrain_mode as u64 + 31);
         mix((self.hillshade * 100.0) as u64);
         mix(self.contours as u64);
         mix(self.contour_spacing as u64);
@@ -163,6 +203,12 @@ pub struct MapUi<'a> {
     pub brush_overlay: Option<(egui::TextureId, Color32)>,
     /// Copy Selection: the selection's size, outlined with its top-left corner at the cursor.
     pub copy_outline: Option<(i32, i32)>,
+    /// Image overlay: texture, world rectangle (x0, y0, x1, y1) and opacity.
+    pub image_overlay: Option<(egui::TextureId, [f32; 4], f32)>,
+    /// Render distance circle radius in blocks (toolbar "View distance").
+    pub view_distance: Option<f32>,
+    /// Walking distance circles (toolbar "Walking distance").
+    pub walking_distance: bool,
 }
 
 const ANNOTATION_COLORS: [[u8; 3]; 16] = [
@@ -382,6 +428,12 @@ impl Map2D {
             }
         }
 
+        if let Some((tex, r, alpha)) = o.image_overlay {
+            let a = self.world_to_screen(rect, r[0], r[1], ppp);
+            let b = self.world_to_screen(rect, r[2], r[3], ppp);
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(tex, Rect::from_two_pos(a, b), uv, Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0) as u8));
+        }
         if o.show_grid {
             self.draw_grid(&painter, rect, o.grid_size.max(1), ppp);
         }
@@ -405,6 +457,21 @@ impl Map2D {
         if let Some(p) = pointer {
             let (wx, wy) = self.screen_to_world(rect, p, ppp);
             self.hover = Some((wx.floor() as i32, wy.floor() as i32));
+            // WorldPainter's view distance and walking distance circles.
+            let s = self.ppb(ppp);
+            if let Some(r) = o.view_distance {
+                let pts: Vec<Pos2> = (0..=128).map(|k| p + Vec2::angled(k as f32 / 128.0 * std::f32::consts::TAU) * r * s).collect();
+                painter.add(Shape::line(pts.clone(), black));
+                painter.extend(Shape::dashed_line(&pts, white, 9.0, 11.0));
+            }
+            if o.walking_distance {
+                for (r, label) in [(5120.0, "day + night"), (3328.0, "1 day"), (1280.0, "5 min.")] {
+                    let pts: Vec<Pos2> = (0..=256).map(|k| p + Vec2::angled(k as f32 / 256.0 * std::f32::consts::TAU) * r * s).collect();
+                    painter.add(Shape::line(pts.clone(), black));
+                    painter.extend(Shape::dashed_line(&pts, white, 19.0, 21.0));
+                    painter.text(p + Vec2::new(-r * s + 3.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(10.0), Color32::BLACK);
+                }
+            }
             if let Some((w, h)) = o.copy_outline {
                 let s = self.ppb(ppp);
                 let tl = self.world_to_screen(rect, wx.floor(), wy.floor(), ppp);
@@ -672,6 +739,11 @@ pub fn render_tile(world: &World, dim: &Dimension, tx: i32, ty: i32, lod: u8, st
                     if tile.layer_value(LayerId::LAVA, i, 0) != 0 { lava_c } else { water_c }
                 } else if h <= min_y {
                     bedrock_c
+                } else if style.terrain_mode == TerrainMode::HeightRamp {
+                    ramp(h, dim.default_water_level, min_y, dim.limits.max_y)
+                } else if style.terrain_mode == TerrainMode::Greyscale {
+                    let g = ((h - min_y) * 255 / (dim.limits.max_y - min_y).max(1)).clamp(0, 255);
+                    [g, g, g]
                 } else {
                     let terrain = world.terrain(tile.terrain[i]);
                     match terrain.block_at(seed, wx, wy, h, 0) {
@@ -777,6 +849,7 @@ mod tests {
         }
         d.set_layer_value(LayerId::FROST, true, 0, 100, 100, 1);
         let style = MapStyle {
+            terrain_mode: TerrainMode::Terrain,
             light: LightOrigin::NorthWest,
             hillshade: 1.0,
             contours: true,

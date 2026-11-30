@@ -38,7 +38,7 @@ look and feel; this file is the *what*.
 | Brush grid with pictures, Noise and Cracks bitmap brushes | ✅ |
 | Rotation slider (15° steps), Intensity slider | ✅ |
 | **Separate brush, rotation, intensity and filter for paint tools vs. shaping tools** | ✅ |
-| Custom brushes (images from the custom brushes folder, in their own panels) | ☐ |
+| Custom brushes (images from the custom brushes folder, one group per sub-folder) | ✅ |
 
 ## 3. Filter ("Options" under the brush; also used by Global Operations)
 
@@ -75,18 +75,19 @@ Export › Minecraft world ✅ / **as image file** ✅ / **as height map (16-bit
 **Merge into existing map** ☐ (large; planned separately), Exit ✅.
 
 **Edit:** Undo/Redo ✅, Change map format — (Meadow picks the version at export), Extended block IDs — (pre-1.13
-only), Dimension properties ◐ (§7), Dimensions › add/remove Nether/End ◐ (add ✅, **remove** ✅),
-master/ceiling dimensions ☐, Import › custom items from world ☐ / layer from file ☐ / custom terrain from
-file ☐ / **height map into current dimension** ✅ / mask as terrain or layer ✅ (mask from image, then Global
+only), Dimension properties ◐ (§7), Dimensions › add/remove Nether/End ✅,
+master/ceiling dimensions ☐, Import › custom items from world ☐ / layer from file ✅ / custom terrain from
+file ✅ (export them from the panels' right-click menus) / **height map into current dimension** ✅ / mask as terrain or layer ✅ (mask from image, then Global
 Operations with "only on" that mask),
 **Change height…** ✅, **Rotate…** ✅, **Shift…** ✅, **Scale…** ✅, Global operations ✅, Edit tiles ✅ (Tiles
 tool), **Delete unused layers…** ✅, Advanced mode — , Preferences ✅.
 
 **View:** Zoom in/out/reset ✅, Overworld/Nether/End ✅, Change colour scheme ✅, Configure view ✅ (grid,
-contours, background colour ✅; image overlay ☐; show borders ☐), Workspace layout ◐ (panel docking in
-Preferences), Show 3D view ✅, View world history ☐.
+contours, background colour, render distance ✅; image overlay ✅; show borders ☐), Workspace layout ◐
+(panel docking in Preferences), Show 3D view ✅, View world history ◐ (the undo/redo history; WorldPainter
+also keeps a permanent log).
 
-**Tools:** Respawn player — (Meadow writes fresh worlds), Open custom brushes folder ☐, Open plugins folder —
+**Tools:** Respawn player — (Meadow writes fresh worlds), Open custom brushes folder ✅ (plus Reload custom brushes), Open plugins folder —
 (no Java plugins), Open custom materials folder —, Biomes viewer — (needs Minecraft's world generator), Run
 script ✅.
 
@@ -96,14 +97,14 @@ script ✅.
 
 New, Open, Save, Export, Undo, Redo, Zoom out/reset/in, Dimension properties, Change height, Rotate, Shift,
 Scale, Edit tiles, Move to spawn, Move to origin, Grid, Contours, Overlays, View distance, Walking distance,
-Rotate light left/right, Help — ☐ (the same commands are in the menus).
+Rotate light left/right, Help — ✅ (text buttons; View › Toolbar hides it).
 
 ## 7. Dimension properties
 
 | Tab | WorldPainter | Meadow |
 |---|---|---|
 | General | Underground material ✅, top layer depth ◐, bottomless ✅ (no bedrock), water/lava level ✅, border ☐, wall/roof ☐ | ◐ |
-| Theme | Terrain by height ranges, beaches, noisy edges, default water level | ◐ (WorldPainter's default theme is used; no editor yet) |
+| Theme | Terrain by height ranges, beaches, noisy edges, default water level | ✅ (frost height too; saved in the world) |
 | Caves | Caves/caverns/chasms everywhere, levels, flood, break surface, decorations | ◐ (layer settings) |
 | Resources | Ores everywhere, per-ore levels/chance | ◐ (Resources layer) |
 | Post-processing / Layers | Deciduous/pine/jungle/swamp/frost everywhere ✅, smooth snow, frost under trees | ◐ |
@@ -111,10 +112,17 @@ Rotate light left/right, Help — ☐ (the same commands are in the menus).
 
 ## 8. Layers panel
 
-Show ✅ / Solo ☐ checkboxes, terrain display modes (terrain / height colour ramp / greyscale) ☐, Fluids as
+Show ✅ / Solo ✅ checkboxes, terrain display modes (terrain / height colour ramp / greyscale) ✅, Fluids as
 layer ◐, Populate ✅, Read only ✅, custom layer palettes ◐, Biomes panel ✅, Annotations ✅.
 
 ## Not planned
 
 Donation/merch dialogs, plugin and custom materials folders (Java-specific), map formats before 1.18,
-Extended block IDs, Bedrock export, master (1:16) dimensions. Items marked ☐ above are tracked for later work.
+Extended block IDs, Bedrock export, master (1:16) dimensions.
+
+## Still to do
+
+The items marked ☐ or ◐ above, biggest first: **merging into an existing Minecraft map** and **importing an
+existing map** (both need a full Anvil reader), ceiling dimensions, the remaining Dimension properties tabs
+(border/wall/roof, caves/resources "everywhere" settings, export order), "show borders", and importing
+custom items from another world.

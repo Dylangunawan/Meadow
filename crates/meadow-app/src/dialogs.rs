@@ -40,6 +40,7 @@ pub struct Dialogs {
     pub remap: RemapDialog,
     pub fill: FillDialog,
     pub world_ops: crate::world_dialogs::WorldOps,
+    pub history: bool,
     pub blocks: BlockBrowser,
     pub layer_editor: LayerEditor,
     pub mask_editor: MaskEditor,
@@ -510,10 +511,18 @@ pub struct WorldSettingsDialog {
     water: i32,
     deepslate: bool,
     bedrock: bool,
+    /// The dimension whose theme is edited.
+    kind: DimensionKind,
+    custom_theme: bool,
+    theme: Option<meadow_core::theme::Theme>,
 }
 
 impl WorldSettingsDialog {
-    pub fn open_for(&mut self, w: &World) {
+    pub fn open_for(&mut self, w: &World, kind: DimensionKind) {
+        let d = w.dimension(kind).unwrap_or_else(|| w.surface());
+        self.kind = d.kind;
+        self.custom_theme = d.custom_theme.is_some();
+        self.theme = Some(d.theme());
         self.open = true;
         self.name = w.name.clone();
         self.seed = w.seed;
@@ -548,6 +557,7 @@ impl MeadowApp {
         self.eyedropper_popup(ctx);
         self.dlg_text(ctx);
         self.dlg_world_ops(ctx);
+        self.dlg_history(ctx);
         if let Some(j) = &self.jar_job {
             egui::Window::new("Importing blocks").collapsible(false).show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1936,7 +1946,10 @@ impl MeadowApp {
         }
         let mut open = true;
         let mut apply = false;
-        egui::Window::new("World settings").open(&mut open).show(ctx, |ui| {
+        let mut apply_theme_now = false;
+        let terrains = self.world.terrains.clone();
+        let default_theme = self.world.dimension(self.dialogs.world_settings.kind).map(|d| d.default_theme());
+        egui::Window::new("Dimension Properties").open(&mut open).default_width(420.0).show(ctx, |ui| {
             let d = &mut self.dialogs.world_settings;
             egui::Grid::new("ws").num_columns(2).show(ui, |ui| {
                 ui.label("Name");
@@ -1960,6 +1973,71 @@ impl MeadowApp {
                 });
                 ui.end_row();
             });
+            ui.separator();
+            ui.collapsing(format!("Theme ({})", d.kind.name()), |ui| {
+                ui.label(RichText::new("The default terrain types used by the Mountain tool, \"Apply theme\", and when resetting terrain by right-clicking with a terrain selected.").small().weak());
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut d.custom_theme, false, "WorldPainter's default theme");
+                    ui.radio_value(&mut d.custom_theme, true, "Custom");
+                });
+                if !d.custom_theme {
+                    if let Some(t) = &default_theme {
+                        d.theme = Some(t.clone());
+                    }
+                }
+                let Some(t) = d.theme.as_mut() else { return };
+                ui.add_enabled_ui(d.custom_theme, |ui| {
+                    let mut remove = None;
+                    egui::Grid::new("theme_ranges").num_columns(3).show(ui, |ui| {
+                        ui.label(RichText::new("From height").small());
+                        ui.label(RichText::new("Terrain").small());
+                        ui.label("");
+                        ui.end_row();
+                        let n = t.ranges.len();
+                        for (k, (from, terrain)) in t.ranges.iter_mut().enumerate() {
+                            if k == 0 {
+                                ui.label("bottom");
+                            } else {
+                                ui.add(egui::DragValue::new(from));
+                            }
+                            terrain_combo(ui, &format!("theme_t{k}"), &terrains, terrain);
+                            if n > 1 && ui.small_button("×").on_hover_text("Remove").clicked() {
+                                remove = Some(k);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if let Some(k) = remove {
+                        t.ranges.remove(k);
+                    }
+                    if ui.button("Add…").on_hover_text("Add a height range").clicked() {
+                        let top = t.ranges.last().map(|r| r.0 + 16).unwrap_or(t.water);
+                        let terrain = t.ranges.last().map(|r| r.1).unwrap_or(0);
+                        t.ranges.push((top, terrain));
+                    }
+                    t.ranges.sort_by_key(|r| r.0);
+                    ui.checkbox(&mut t.beaches, "beaches (sand from 2 below to 1 above the water)");
+                    let mut frost = t.frost_from.is_some();
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut frost, "frost from height");
+                        let mut v = t.frost_from.unwrap_or(t.water + 160);
+                        ui.add_enabled(frost, egui::DragValue::new(&mut v));
+                        t.frost_from = frost.then_some(v);
+                    });
+                    ui.horizontal(|ui| {
+                        let mut noisy = t.noise > 0;
+                        ui.checkbox(&mut noisy, "noisy edges");
+                        if noisy && t.noise == 0 {
+                            t.noise = 4;
+                        } else if !noisy {
+                            t.noise = 0;
+                        }
+                        ui.add_enabled(noisy, egui::Slider::new(&mut t.noise, 1..=16).suffix(" blocks"));
+                    });
+                });
+                apply_theme_now = ui.button("Apply theme to the whole dimension").on_hover_text("Same as Global operations › reset terrain and layers to theme").clicked();
+            });
+            ui.separator();
             apply = ui.button("Apply").clicked();
         });
         if apply {
@@ -1975,8 +2053,26 @@ impl MeadowApp {
             s.default_water_level = w;
             s.subsurface.deepslate = ds;
             s.subsurface.bedrock_floor = b;
+            let (kind, custom, theme) = (d.kind, d.custom_theme, d.theme.clone());
+            if let Some(dim) = self.world.dimension_mut(kind) {
+                dim.custom_theme = if custom { theme } else { None };
+            }
             self.defs_changed();
             open = false;
+        }
+        if apply_theme_now {
+            let (kind, custom, theme) = {
+                let d = &self.dialogs.world_settings;
+                (d.kind, d.custom_theme, d.theme.clone())
+            };
+            if let Some(dim) = self.world.dimension_mut(kind) {
+                dim.custom_theme = if custom { theme } else { None };
+                dim.begin_op("Apply theme");
+                let n = meadow_core::global::apply(dim, &meadow_core::global::GlobalOp::ResetTerrain, None, 1);
+                dim.end_op();
+                self.status = format!("Applied the theme to {n} columns");
+            }
+            self.world.dirty = true;
         }
         self.dialogs.world_settings.open = open;
     }
@@ -2023,7 +2119,56 @@ impl MeadowApp {
                 ui.checkbox(&mut s.show_layer_overlays, "Overlays (layers)");
                 ui.checkbox(&mut s.show_biomes, "Show biomes");
                 ui.end_row();
+                ui.label("Render distance");
+                ui.add(egui::DragValue::new(&mut s.view_distance_chunks).range(2..=64).suffix(" chunks"));
+                ui.end_row();
             });
+            ui.separator();
+            // WorldPainter's image overlay: a reference image (a map you're recreating, a
+            // sketch...) drawn over the map.
+            let mut choose = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Image overlay").strong());
+                choose = ui.button(if self.image_overlay.is_some() { "Change image…" } else { "Choose image…" }).clicked();
+                if self.image_overlay.is_some() && ui.button("Remove").clicked() {
+                    self.image_overlay = None;
+                }
+            });
+            if let Some(o) = &mut self.image_overlay {
+                ui.label(RichText::new(o.path.display().to_string()).small().weak());
+                egui::Grid::new("overlay").num_columns(2).show(ui, |ui| {
+                    ui.label("");
+                    ui.checkbox(&mut o.show, "Show image overlay");
+                    ui.end_row();
+                    ui.label("Offset");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut o.x).prefix("x "));
+                        ui.add(egui::DragValue::new(&mut o.y).prefix("z "));
+                    });
+                    ui.end_row();
+                    ui.label("Scale");
+                    ui.add(egui::DragValue::new(&mut o.scale).range(1.0..=10000.0).suffix(" %"));
+                    ui.end_row();
+                    ui.label("Transparency");
+                    ui.add(egui::Slider::new(&mut o.transparency, 0.0..=100.0).suffix(" %"));
+                    ui.end_row();
+                });
+            }
+            if choose
+                && let Some(p) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"]).pick_file()
+            {
+                match image::open(&p) {
+                    Ok(img) => {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        let tex = ctx.load_texture("image overlay", ci, egui::TextureOptions::NEAREST);
+                        let (x, y) = self.dim().block_bounds().map(|b| (b.0, b.1)).unwrap_or((0, 0));
+                        self.image_overlay = Some(crate::app::ImageOverlay { path: p, tex, size, x, y, scale: 100.0, transparency: 50.0, show: true });
+                    }
+                    Err(e) => self.error(format!("Couldn't open {}: {e}", p.display())),
+                }
+            }
         });
         if !open {
             self.settings.save();

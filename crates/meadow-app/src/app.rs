@@ -106,6 +106,20 @@ impl Default for ToolOptions {
     }
 }
 
+/// WorldPainter's image overlay (View › Configure view).
+pub struct ImageOverlay {
+    pub path: std::path::PathBuf,
+    pub tex: egui::TextureHandle,
+    pub size: [usize; 2],
+    /// World position of the image's top-left corner.
+    pub x: i32,
+    pub y: i32,
+    /// Percent: 100 = one pixel per block.
+    pub scale: f32,
+    pub transparency: f32,
+    pub show: bool,
+}
+
 /// What the eyedropper's pick is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickFor {
@@ -258,6 +272,7 @@ pub struct MeadowApp {
     /// Click the map to pick a paint (Eyedropper, or "Select on Map" in the filter).
     pub picking: Option<PickFor>,
     pub eyedrop: Option<Eyedrop>,
+    pub image_overlay: Option<ImageOverlay>,
     /// The Text tool's dialog: where to write and the settings.
     pub text_tool: crate::text::TextTool,
     pub paint_kind: PaintKind,
@@ -272,6 +287,8 @@ pub struct MeadowApp {
     pub paint_mask_layer: Option<LayerId>,
     /// Layers whose "show" box is unticked.
     pub hidden_layers: Vec<LayerId>,
+    /// WorldPainter's "Solo": show only this layer.
+    pub solo_layer: Option<LayerId>,
     pub stroke: Stroke,
     /// The pointer was over the 3D view last frame (keys go to the 3D view).
     pub hover_3d: bool,
@@ -323,6 +340,7 @@ impl MeadowApp {
             picking: None,
             eyedrop: None,
             text_tool: Default::default(),
+            image_overlay: None,
             paint_kind: PaintKind::Terrain,
             annotation: 1,
             terrain: 0,
@@ -333,6 +351,7 @@ impl MeadowApp {
             mask_overlay: false,
             paint_mask_layer: None,
             hidden_layers: Vec::new(),
+            solo_layer: None,
             stroke: Stroke::default(),
             hover_3d: false,
             last_shortcut_frame: u64::MAX,
@@ -350,6 +369,10 @@ impl MeadowApp {
         };
         if imported > 0 {
             app.toast(format!("Loaded {imported} imported blocks and colours"));
+        }
+        let brushes = crate::settings::load_custom_brushes();
+        if brushes > 0 {
+            log::info!("Loaded {brushes} custom brushes");
         }
         // Like WorldPainter's colour scheme: use the real block colours from the user's own
         // Minecraft installation (checked once; View > Change colour scheme redoes it).
@@ -806,7 +829,7 @@ impl MeadowApp {
             self.status = "Add tiles by painting; right-click removes them".into();
         }
         if fire(sc(cmd, Key::P)) {
-            self.dialogs.world_settings.open_for(&self.world);
+            self.dialogs.world_settings.open_for(&self.world, self.dim);
         }
         if fire(sc(cmd, Key::V)) {
             self.dialogs.configure_view = true;
@@ -920,6 +943,91 @@ impl MeadowApp {
         }
     }
 
+    /// WorldPainter's toolbar.
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let ppp = ui.ctx().pixels_per_point();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let b = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(text).small())).on_hover_text(tip).clicked();
+            let t = |ui: &mut egui::Ui, on: &mut bool, text: &str, tip: &str| {
+                ui.toggle_value(on, RichText::new(text).small()).on_hover_text(tip);
+            };
+            if b(ui, "New", "New world (Ctrl+N)") {
+                self.dialogs.new_world.open = true;
+            }
+            if b(ui, "Open", "Open a world (Ctrl+O)") {
+                self.dialogs.open_file = true;
+            }
+            if b(ui, "Save", "Save the world (Ctrl+S)") {
+                self.save_world(None);
+            }
+            if b(ui, "Export", "Export as a Minecraft map (Ctrl+E)") {
+                self.dialogs.export.open = true;
+            }
+            ui.separator();
+            if b(ui, "Undo", "Undo (Ctrl+Z)") {
+                self.undo();
+            }
+            if b(ui, "Redo", "Redo (Ctrl+Y)") {
+                self.redo();
+            }
+            ui.separator();
+            if b(ui, "Zoom −", "Zoom out (Ctrl+−)") {
+                self.map.zoom_keyboard(-1, ppp);
+            }
+            if b(ui, "1:1", "Reset zoom (Ctrl+0)") {
+                let z = self.map.zoom;
+                self.map.zoom_keyboard(-z, ppp);
+            }
+            if b(ui, "Zoom +", "Zoom in (Ctrl++)") {
+                self.map.zoom_keyboard(1, ppp);
+            }
+            ui.separator();
+            if b(ui, "Dimension", "Dimension properties (Ctrl+P)") {
+                self.dialogs.world_settings.open_for(&self.world, self.dim);
+            }
+            if b(ui, "Height", "Change height") {
+                self.dialogs.world_ops.change_height = true;
+            }
+            if b(ui, "Rotate", "Rotate") {
+                self.dialogs.world_ops.rotate = true;
+            }
+            if b(ui, "Shift", "Shift") {
+                self.dialogs.world_ops.shift = true;
+            }
+            if b(ui, "Scale", "Scale") {
+                self.dialogs.resize.open = true;
+            }
+            if b(ui, "Tiles", "Edit tiles (Ctrl+T)") {
+                self.set_tool(ToolChoice::Tiles);
+            }
+            ui.separator();
+            if b(ui, "Spawn", "Move to spawn") {
+                self.map.center = (self.world.spawn.0 as f64, self.world.spawn.1 as f64);
+            }
+            if b(ui, "Origin", "Move to origin") {
+                self.map.center = (0.0, 0.0);
+            }
+            ui.separator();
+            t(ui, &mut self.settings.show_grid, "Grid", "Show the grid (Ctrl+G is Global operations in Meadow and WorldPainter)");
+            t(ui, &mut self.settings.contours, "Contours", "Show contour lines");
+            t(ui, &mut self.settings.show_layer_overlays, "Overlays", "Show the layers on the map");
+            t(ui, &mut self.settings.show_view_distance, "View dist.", "Show Minecraft's render distance around the cursor");
+            t(ui, &mut self.settings.show_walking_distance, "Walking", "Show how far you can walk in 5 minutes, a day, and a day and night");
+            ui.separator();
+            if b(ui, "Light L", "Rotate the light anticlockwise (L)") {
+                self.settings.light = self.settings.light.left();
+            }
+            if b(ui, "Light R", "Rotate the light clockwise (R)") {
+                self.settings.light = self.settings.light.right();
+            }
+            ui.separator();
+            if b(ui, "Help", "Keyboard and mouse (F1)") {
+                self.dialogs.help = true;
+            }
+        });
+    }
+
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
@@ -957,6 +1065,30 @@ impl MeadowApp {
                 ui.menu_button("Import", |ui| {
                     if ui.button("Height map…").clicked() {
                         self.dialogs.import.pick_file();
+                        ui.close();
+                    }
+                    if ui.button("Layer from file…").on_hover_text("A layer exported from another Meadow world").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Meadow layer", &[crate::world_dialogs::files::LAYER_EXT]).pick_file() {
+                            match crate::world_dialogs::files::import_layer(&mut self.world, &p) {
+                                Ok(_) => {
+                                    self.defs_changed();
+                                    self.toast(format!("Imported layer from {}", p.display()));
+                                }
+                                Err(e) => self.error(e),
+                            }
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Custom terrain from file…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Meadow terrain", &[crate::world_dialogs::files::TERRAIN_EXT]).pick_file() {
+                            match crate::world_dialogs::files::import_terrain(&mut self.world, &p) {
+                                Ok(_) => {
+                                    self.defs_changed();
+                                    self.toast(format!("Imported terrain from {}", p.display()));
+                                }
+                                Err(e) => self.error(e),
+                            }
+                        }
                         ui.close();
                     }
                     if ui.button("Mask from image…").clicked() {
@@ -1002,7 +1134,7 @@ impl MeadowApp {
                 }
                 ui.separator();
                 if ui.add(egui::Button::new("World settings…").shortcut_text("Ctrl+P")).clicked() {
-                    self.dialogs.world_settings.open_for(&self.world);
+                    self.dialogs.world_settings.open_for(&self.world, self.dim);
                     ui.close();
                 }
                 ui.separator();
@@ -1089,6 +1221,13 @@ impl MeadowApp {
                     self.dialogs.configure_view = true;
                     ui.close();
                 }
+                ui.checkbox(&mut self.settings.show_view_distance, "View distance");
+                ui.checkbox(&mut self.settings.show_walking_distance, "Walking distance");
+                ui.checkbox(&mut self.settings.show_toolbar, "Toolbar");
+                if ui.button("View world history…").on_hover_text("The edits you can undo and redo").clicked() {
+                    self.dialogs.history = true;
+                    ui.close();
+                }
                 if ui.button("Move to spawn").clicked() {
                     self.map.center = (self.world.spawn.0 as f64, self.world.spawn.1 as f64);
                     ui.close();
@@ -1133,6 +1272,21 @@ impl MeadowApp {
                 }
                 if ui.add(egui::Button::new("Global operations…").shortcut_text("Ctrl+G")).clicked() {
                     self.dialogs.fill.open = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Open custom brushes folder").on_hover_text("Put greyscale images here (sub-folders become separate groups), then reload").clicked() {
+                    if let Some(d) = crate::settings::brushes_dir()
+                        && let Err(e) = crate::settings::open_folder(&d)
+                    {
+                        self.error(format!("Couldn't open {}: {e}", d.display()));
+                    }
+                    ui.close();
+                }
+                if ui.button("Reload custom brushes").clicked() {
+                    let n = crate::settings::load_custom_brushes();
+                    self.brush_icons.clear();
+                    self.status = format!("{n} custom brushes");
                     ui.close();
                 }
                 ui.separator();
@@ -1275,6 +1429,10 @@ impl MeadowApp {
         if !self.settings.show_layer_overlays {
             return Vec::new();
         }
+        // Solo: only the soloed layer.
+        if let Some(solo) = self.solo_layer {
+            return vec![solo];
+        }
         let mut v: Vec<&LayerDef> = self
             .world
             .layers
@@ -1289,6 +1447,7 @@ impl MeadowApp {
     /// The 2D map's look, from the view settings.
     pub fn map_style(&self) -> MapStyle {
         MapStyle {
+            terrain_mode: self.settings.terrain_mode,
             light: self.settings.light,
             hillshade: self.settings.hillshade,
             contours: self.settings.contours,
@@ -1340,6 +1499,12 @@ impl MeadowApp {
                 brush_tool: self.tool.uses_brush() && !picking,
                 brush_overlay: if picking { None } else { brush_overlay },
                 copy_outline,
+                view_distance: self.settings.show_view_distance.then_some(self.settings.view_distance_chunks as f32 * 16.0),
+                image_overlay: self.image_overlay.as_ref().filter(|o| o.show).map(|o| {
+                    let s = o.scale / 100.0;
+                    (o.tex.id(), [o.x as f32, o.y as f32, o.x as f32 + o.size[0] as f32 * s, o.y as f32 + o.size[1] as f32 * s], 1.0 - o.transparency / 100.0)
+                }),
+                walking_distance: self.settings.show_walking_distance,
             },
         );
         match action {
@@ -1535,6 +1700,9 @@ impl eframe::App for MeadowApp {
             }
         }
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        if self.settings.show_toolbar {
+            egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         self.side_panels(ui);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.central(ui));

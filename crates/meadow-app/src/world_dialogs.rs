@@ -253,6 +253,42 @@ impl MeadowApp {
         }
     }
 
+    /// View › World history: the edits in this dimension that can be undone and redone.
+    pub fn dlg_history(&mut self, ctx: &egui::Context) {
+        if !self.dialogs.history {
+            return;
+        }
+        let mut open = true;
+        let (undo, redo) = {
+            let d = self.dim();
+            (d.undo_names(), d.redo_names())
+        };
+        let mut steps: i32 = 0;
+        egui::Window::new("World History").open(&mut open).default_width(320.0).show(ctx, |ui| {
+            ui.label(RichText::new(format!("{} edits in the {}. Click one to go back or forward to it.", undo.len() + redo.len(), self.dim.name())).small().weak());
+            egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                for (k, name) in redo.iter().enumerate().rev() {
+                    if ui.add(egui::Button::new(RichText::new(format!("↷ {name}")).weak()).frame(false)).on_hover_text("Redo up to here").clicked() {
+                        steps = k as i32 + 1;
+                    }
+                }
+                ui.label(RichText::new("— now —").strong());
+                for (k, name) in undo.iter().enumerate().rev() {
+                    let back = (undo.len() - k) as i32;
+                    if ui.add(egui::Button::new(name.as_str()).frame(false)).on_hover_text("Undo back to before this").clicked() {
+                        steps = -back;
+                    }
+                }
+            });
+        });
+        for _ in 0..steps.unsigned_abs() {
+            if steps < 0 { self.undo() } else { self.redo() }
+        }
+        if !open {
+            self.dialogs.history = false;
+        }
+    }
+
     /// File › Export › as image / as height map.
     fn dlg_export_image(&mut self, ctx: &egui::Context) {
         let o = &mut self.dialogs.world_ops;
@@ -294,5 +330,85 @@ impl MeadowApp {
                 }
             }
         }
+    }
+}
+
+/// Files for sharing layers and custom terrains between worlds (WorldPainter's Import › Layer /
+/// Custom Terrain(s) from file).
+pub mod files {
+    use std::path::Path;
+
+    use meadow_core::World;
+    use meadow_core::layer::{LayerDef, LayerId};
+    use meadow_core::terrain::TerrainDef;
+
+    pub const LAYER_EXT: &str = "meadowlayer";
+    pub const TERRAIN_EXT: &str = "meadowterrain";
+
+    fn write(path: &Path, json: String) -> Result<(), String> {
+        std::fs::write(path, json).map_err(|e| e.to_string())
+    }
+
+    pub fn export_layer(world: &World, id: LayerId, path: &Path) -> Result<(), String> {
+        let def = world.layer(id).ok_or("no such layer")?;
+        write(path, serde_json::to_string_pretty(def).map_err(|e| e.to_string())?)
+    }
+
+    /// Add a layer from a file; returns its new id.
+    pub fn import_layer(world: &mut World, path: &Path) -> Result<LayerId, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let def: LayerDef = serde_json::from_str(&text).map_err(|e| format!("not a Meadow layer file: {e}"))?;
+        if !def.id.is_custom() {
+            return Err("built-in layers can't be imported".into());
+        }
+        Ok(world.add_layer(def))
+    }
+
+    pub fn export_terrain(world: &World, id: u8, path: &Path) -> Result<(), String> {
+        write(path, serde_json::to_string_pretty(world.terrain(id)).map_err(|e| e.to_string())?)
+    }
+
+    /// Put a custom terrain from a file into the first free custom slot; returns the slot.
+    pub fn import_terrain(world: &mut World, path: &Path) -> Result<u8, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut def: TerrainDef = serde_json::from_str(&text).map_err(|e| format!("not a Meadow terrain file: {e}"))?;
+        let slot = (0..96)
+            .filter_map(meadow_core::terrain::custom_slot_index)
+            .find(|i| world.terrains.get(*i as usize).is_some_and(|t| t.name.starts_with("Custom ")))
+            .ok_or("all custom terrain slots are in use")?;
+        def.id = slot;
+        def.custom = true;
+        world.terrains[slot as usize] = def;
+        world.dirty = true;
+        Ok(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::files::*;
+    use meadow_core::World;
+    use meadow_core::layer::LayerId;
+    use meadow_core::world::NewWorld;
+
+    #[test]
+    fn layer_and_terrain_files_round_trip() {
+        let dir = std::env::temp_dir().join(format!("meadow-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = World::new(&NewWorld::default());
+        let mut def = a.layers.iter().find(|l| l.id == LayerId::DECIDUOUS).unwrap().clone();
+        def.name = "My trees".into();
+        let id = a.add_layer(def);
+        let lp = dir.join("l.meadowlayer");
+        export_layer(&a, id, &lp).unwrap();
+        let tp = dir.join("t.meadowterrain");
+        export_terrain(&a, 27, &tp).unwrap();
+        let mut b = World::new(&NewWorld::default());
+        let nid = import_layer(&mut b, &lp).unwrap();
+        assert_eq!(b.layer(nid).unwrap().name, "My trees");
+        let slot = import_terrain(&mut b, &tp).unwrap();
+        assert!(b.terrain(slot).custom);
+        assert_eq!(b.terrain(slot).name, a.terrain(27).name);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

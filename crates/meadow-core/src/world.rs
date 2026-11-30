@@ -14,7 +14,16 @@ use crate::mask::CustomMask;
 use crate::terrain::{TerrainDef, builtin_terrains};
 use crate::tile::{TILE_SIZE, Tile};
 
-const MAGIC: &[u8; 8] = b"MEADOW\x00\x01";
+const MAGIC: &[u8; 8] = b"MEADOW\x00\x02";
+/// Files from before the extras block was added.
+const MAGIC_V1: &[u8; 8] = b"MEADOW\x00\x01";
+
+/// Data saved after the world body (version 2 files): named, separately encoded entries, so new
+/// kinds of data can be added without breaking older files.
+#[derive(Default, Serialize, Deserialize)]
+struct Extras {
+    entries: Vec<(String, Vec<u8>)>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Generator {
@@ -260,7 +269,14 @@ impl World {
             let defaults: Vec<(LayerId, u8)> = self.layers.iter().map(|l| (l.id, l.default)).collect();
             d.compact(|id| defaults.iter().find(|(l, _)| *l == id).map(|(_, v)| *v).unwrap_or(0));
         }
-        let body = bincode::serialize(self).context("serialising world")?;
+        let mut body = bincode::serialize(self).context("serialising world")?;
+        let mut extras = Extras::default();
+        for d in &self.dimensions {
+            if let Some(t) = &d.custom_theme {
+                extras.entries.push((format!("theme:{}", d.kind.name()), bincode::serialize(t)?));
+            }
+        }
+        body.extend(bincode::serialize(&extras)?);
         let tmp = path.with_extension("meadow.tmp");
         {
             let f = std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
@@ -281,12 +297,23 @@ impl World {
         let mut r = std::io::BufReader::new(f);
         let mut magic = [0u8; 8];
         r.read_exact(&mut magic)?;
-        if &magic != MAGIC {
-            bail!("{} is not a Meadow world", path.display());
+        if &magic != MAGIC && &magic != MAGIC_V1 {
+            bail!("{} is not a Meadow world (or was saved by a newer Meadow)", path.display());
         }
         let mut body = Vec::new();
         zstd::Decoder::new(r)?.read_to_end(&mut body)?;
-        let mut w: World = bincode::deserialize(&body).context("corrupt world file")?;
+        let mut cur = std::io::Cursor::new(&body[..]);
+        let mut w: World = bincode::deserialize_from(&mut cur).context("corrupt world file")?;
+        if &magic == MAGIC {
+            let extras: Extras = bincode::deserialize_from(&mut cur).unwrap_or_default();
+            for (key, data) in extras.entries {
+                if let Some(name) = key.strip_prefix("theme:")
+                    && let Some(d) = w.dimensions.iter_mut().find(|d| d.kind.name() == name)
+                {
+                    d.custom_theme = bincode::deserialize(&data).ok();
+                }
+            }
+        }
         // Built-in definitions may have improved since the world was saved; keep custom ones.
         let builtin = builtin_terrains();
         for (i, t) in w.terrains.iter_mut().enumerate() {
@@ -323,6 +350,28 @@ mod tests {
         assert_eq!(back.surface().tile_count(), 4);
         assert_eq!(back.surface().height(10, 10), w.surface().height(10, 10));
         assert_eq!(back.surface().layer_value(LayerId::FROST, 0, 3, 3), 1);
+        assert!(back.surface().custom_theme.is_none());
+        // A custom theme survives saving (in the extras block).
+        let mut t = w.surface().default_theme();
+        t.beaches = false;
+        t.noise = 3;
+        w.surface_mut().custom_theme = Some(t.clone());
+        w.save(&p).unwrap();
+        let back = World::load(&p).unwrap();
+        assert_eq!(back.surface().custom_theme.as_ref().map(|t| (t.beaches, t.noise)), Some((false, 3)));
+        // Version 1 files (no extras) still load.
+        let v1 = dir.join("v1.meadow");
+        {
+            let body = bincode::serialize(&w).unwrap();
+            let mut f = std::fs::File::create(&v1).unwrap();
+            f.write_all(MAGIC_V1).unwrap();
+            let mut enc = zstd::Encoder::new(f, 3).unwrap();
+            enc.write_all(&body).unwrap();
+            enc.finish().unwrap();
+        }
+        let old = World::load(&v1).unwrap();
+        assert_eq!(old.surface().height(10, 10), w.surface().height(10, 10));
+        assert!(old.surface().custom_theme.is_none());
         std::fs::remove_dir_all(dir).ok();
     }
 

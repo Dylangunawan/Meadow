@@ -219,6 +219,31 @@ impl MeadowApp {
                 }
             });
         });
+        // Custom brushes, one group per folder (WorldPainter shows each in its own panel).
+        let custom = meadow_core::brushes::custom_brushes();
+        let mut groups: Vec<String> = custom.iter().map(|(_, c)| c.group.clone()).collect();
+        groups.dedup();
+        for group in groups {
+            ui.label(RichText::new(&group).small().weak());
+            ui.scope(|ui| {
+                ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
+                egui::Grid::new(("custom_brushes", &group)).num_columns(3).spacing([2.0, 2.0]).show(ui, |ui| {
+                    for (k, (b, _)) in custom.iter().filter(|(_, c)| c.group == group).enumerate() {
+                        let kind = BrushKind { shape: meadow_core::ops::BrushShape::Bitmap(*b), falloff: meadow_core::ops::Falloff::Constant };
+                        let selected = kind == current;
+                        let rotation = if selected { self.brush.rotation } else { 0.0 };
+                        let tex = self.brush_icons.thumbnail(&ctx, kind, rotation, px, dark);
+                        let image = egui::Image::new(&tex).fit_to_exact_size(egui::vec2(ICON, ICON));
+                        if ui.add(egui::Button::image(image).selected(selected)).on_hover_text(kind.name()).clicked() {
+                            kind.apply_to(&mut self.brush);
+                        }
+                        if k % 3 == 2 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+        }
         ui.label(RichText::new(current.name()).small().weak());
         ui.separator();
         egui::Grid::new("brush_settings").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -264,6 +289,7 @@ impl MeadowApp {
     }
 
     pub fn panel_terrain(&mut self, ui: &mut egui::Ui) {
+        let mut export_terrain = None;
         let mut edit = None;
         let mut select = None;
         ui.horizontal_wrapped(|ui| {
@@ -287,6 +313,10 @@ impl MeadowApp {
                             edit = Some(t.id);
                             ui.close();
                         }
+                        if ui.button("Export to file…").clicked() {
+                            export_terrain = Some(t.id);
+                            ui.close();
+                        }
                     });
                 }
             }
@@ -304,6 +334,17 @@ impl MeadowApp {
         if let Some(id) = edit {
             self.dialogs.terrain_editor.open_for(&self.world, id);
         }
+        if let Some(id) = export_terrain
+            && let Some(p) = rfd::FileDialog::new()
+                .add_filter("Meadow terrain", &[crate::world_dialogs::files::TERRAIN_EXT])
+                .set_file_name(format!("{}.{}", self.world.terrain(id).name, crate::world_dialogs::files::TERRAIN_EXT))
+                .save_file()
+        {
+            match crate::world_dialogs::files::export_terrain(&self.world, id, &p) {
+                Ok(()) => self.toast(format!("Exported {}", p.display())),
+                Err(e) => self.error(e),
+            }
+        }
     }
 
     pub fn panel_layers(&mut self, ui: &mut egui::Ui) {
@@ -311,14 +352,28 @@ impl MeadowApp {
         let mut edit = None;
         let mut remove = None;
         let mut toggle_overlay = None;
+        let mut solo_change = None;
+        let mut export_layer = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Show · Solo").small().weak());
+            egui::ComboBox::from_id_salt("terrain_mode").selected_text(self.settings.terrain_mode.name()).show_ui(ui, |ui| {
+                for m in crate::map2d::TerrainMode::ALL {
+                    ui.selectable_value(&mut self.settings.terrain_mode, m, m.name());
+                }
+            });
+        });
         for l in &self.world.layers {
             if matches!(l.kind, LayerKind::Biome | LayerKind::PaintedMask | LayerKind::Populate) {
                 continue;
             }
             ui.horizontal(|ui| {
                 let mut shown = !self.hidden_layers.contains(&l.id);
-                if ui.checkbox(&mut shown, "").on_hover_text("Whether or not to display this layer").changed() {
+                if ui.checkbox(&mut shown, "").on_hover_text("Show: whether or not to display this layer").changed() {
                     toggle_overlay = Some(l.id);
+                }
+                let mut solo = self.solo_layer == Some(l.id);
+                if ui.checkbox(&mut solo, "").on_hover_text("Solo: display only this layer").changed() {
+                    solo_change = Some(solo.then_some(l.id));
                 }
                 swatch(ui, l.color);
                 let sel = self.layer == Some(l.id) && self.paint_kind == PaintKind::Layer;
@@ -335,6 +390,10 @@ impl MeadowApp {
                             edit = Some(l.id);
                             ui.close();
                         }
+                        if ui.button("Export to file…").clicked() {
+                            export_layer = Some(l.id);
+                            ui.close();
+                        }
                         if ui.button("Delete layer").clicked() {
                             remove = Some(l.id);
                             ui.close();
@@ -344,6 +403,20 @@ impl MeadowApp {
                     edit = Some(l.id);
                 }
             });
+        }
+        if let Some(solo) = solo_change {
+            self.solo_layer = solo;
+        }
+        if let Some(id) = export_layer
+            && let Some(p) = rfd::FileDialog::new()
+                .add_filter("Meadow layer", &[crate::world_dialogs::files::LAYER_EXT])
+                .set_file_name(format!("{}.{}", self.world.layer(id).map(|l| l.name.as_str()).unwrap_or("layer"), crate::world_dialogs::files::LAYER_EXT))
+                .save_file()
+        {
+            match crate::world_dialogs::files::export_layer(&self.world, id, &p) {
+                Ok(()) => self.toast(format!("Exported {}", p.display())),
+                Err(e) => self.error(e),
+            }
         }
         if let Some(id) = toggle_overlay {
             if let Some(i) = self.hidden_layers.iter().position(|x| *x == id) {
