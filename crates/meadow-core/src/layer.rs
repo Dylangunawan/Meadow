@@ -281,3 +281,17 @@ pub fn builtin_layers() -> Vec<LayerDef> {
         def(LayerId::LAVA, "Lava", "Flood with lava instead of water", K::FloodWithLava, Bit, 0xff6000, 0),
     ]
 }
+
+/// Minecraft's sixteen wool colour names.
+pub const WOOL_COLOR_NAMES: [&str; 16] = [
+    "White", "Orange", "Magenta", "Light Blue", "Yellow", "Lime", "Pink", "Grey", "Light Grey", "Cyan", "Purple", "Blue", "Brown", "Green", "Red", "Black",
+];
+
+/// WorldPainter's annotation values 1..=15 map to wool colours, skipping grey.
+pub fn annotation_wool_index(v: u8) -> usize {
+    if v < 8 { (v as usize).saturating_sub(1) } else { (v as usize).min(15) }
+}
+
+pub fn annotation_color_name(v: u8) -> &'static str {
+    WOOL_COLOR_NAMES[annotation_wool_index(v)]
+}

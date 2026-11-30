@@ -435,6 +435,19 @@ impl Dimension {
         }
     }
 
+    /// Replace every tile with `f(tile)` (whole-dimension transforms such as rotate and shift).
+    /// These can't be undone, so the history is cleared.
+    pub fn transform_tiles(&mut self, f: impl Fn(&Tile) -> Tile) {
+        let old = std::mem::take(&mut self.tiles);
+        for t in old.values() {
+            let mut n = f(t);
+            n.touch();
+            self.tiles.insert((n.tx, n.ty), Arc::new(n));
+        }
+        self.rev += 1;
+        self.clear_history();
+    }
+
     /// Set of tiles that contain non-default data for `layer`.
     pub fn tiles_with_layer(&self, layer: LayerId) -> FxHashSet<(i32, i32)> {
         self.tiles.iter().filter(|(_, t)| t.has_layer(layer)).map(|(k, _)| *k).collect()

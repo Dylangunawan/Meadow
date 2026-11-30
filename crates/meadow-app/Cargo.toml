@@ -30,3 +30,4 @@ glam.workspace = true
 log.workspace = true
 env_logger.workspace = true
 directories = "6"
+ab_glyph = "0.2"

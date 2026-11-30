@@ -5,12 +5,16 @@
 
 mod app;
 mod brush_icons;
+mod text;
+mod tool_dialogs;
 mod dialogs;
+mod filter_ui;
 mod jobs;
 mod map2d;
 mod panels;
 mod settings;
 mod view3d;
+mod world_dialogs;
 
 use eframe::egui;
 

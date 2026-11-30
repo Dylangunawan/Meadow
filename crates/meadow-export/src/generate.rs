@@ -422,46 +422,6 @@ impl<'a> GenContext<'a> {
     }
 
     fn auto_biome(&self, terrain: &TerrainDef, top: i32, water: i32, frost: bool, lv: &dyn Fn(LayerId, u8) -> u8) -> u8 {
-        use meadow_core::DimensionKind;
-        match self.dim.kind {
-            DimensionKind::Nether => return self.dim.default_biome,
-            DimensionKind::End => return self.dim.default_biome,
-            DimensionKind::Overworld => {}
-        }
-        if water > top {
-            let deep = water - top > 20;
-            return match (deep, frost) {
-                (true, true) => 50,
-                (true, false) => 24,
-                (false, true) => 10,
-                (false, false) => {
-                    if lv(LayerId::SWAMP, 0) > 0 {
-                        6
-                    } else if lv(LayerId::MANGROVE, 0) > 0 {
-                        247
-                    } else {
-                        0
-                    }
-                }
-            };
-        }
-        for (id, kind) in &self.tree_layers {
-            if lv(*id, 0) > 0 {
-                return match kind {
-                    TreeKind::Deciduous => 4,
-                    TreeKind::Pine if frost => 30,
-                    TreeKind::Pine => 5,
-                    TreeKind::Jungle => 21,
-                    TreeKind::Swamp => 6,
-                    TreeKind::Mangrove => 247,
-                    TreeKind::Cherry => 246,
-                    TreeKind::PaleOak => 245,
-                };
-            }
-        }
-        if frost && matches!(terrain.auto_biome, 1 | 4 | 129) {
-            return 12;
-        }
-        terrain.auto_biome
+        meadow_core::biome::auto_biome_with(self.dim.kind, self.dim.default_biome, terrain.auto_biome, top, water, frost, &self.tree_layers, lv)
     }
 }

@@ -8,10 +8,9 @@ use eframe::egui::{self, Color32, RichText};
 use meadow_blocks::{BuildLimits, McVersion, StateId};
 use meadow_core::dimension::{Dimension, DimensionKind};
 use meadow_core::heightmap::{self, Channel, HeightMap, ImportSettings, Resample};
-use meadow_core::layer::{DataSize, LayerKind, ObjectEntry, PlantEntry, WaterMode};
+use meadow_core::layer::{DataSize, LayerDef, LayerKind, ObjectEntry, PlantEntry, WaterMode};
 use meadow_core::mask::{CustomMask, MaskImage, MaskNode};
 use meadow_core::objects::CustomObject;
-use meadow_core::ops::{self, Tool};
 use meadow_core::terrain::{Material, Stratum, TerrainDef};
 use meadow_core::world::{GameMode, Generator, NewWorld};
 use meadow_core::{LayerId, World};
@@ -40,6 +39,7 @@ pub struct Dialogs {
     pub resize: ResizeDialog,
     pub remap: RemapDialog,
     pub fill: FillDialog,
+    pub world_ops: crate::world_dialogs::WorldOps,
     pub blocks: BlockBrowser,
     pub layer_editor: LayerEditor,
     pub mask_editor: MaskEditor,
@@ -59,7 +59,7 @@ impl Dialogs {
 
 // ---------------------------------------------------------------------------------------------
 
-fn limits_picker(ui: &mut egui::Ui, id: &str, limits: &mut BuildLimits) -> bool {
+pub(crate) fn limits_picker(ui: &mut egui::Ui, id: &str, limits: &mut BuildLimits) -> bool {
     let mut changed = false;
     let current = BuildLimits::PRESETS.iter().find(|(_, l)| l == limits).map(|(n, _)| n.to_string()).unwrap_or_else(|| "Custom".into());
     egui::ComboBox::from_id_salt(id).selected_text(current).width(260.0).show_ui(ui, |ui| {
@@ -299,16 +299,56 @@ impl RemapDialog {
     }
 }
 
-#[derive(Default)]
+/// WorldPainter's Global Operations dialog.
 pub struct FillDialog {
     pub open: bool,
-    pub what: u8,
-    pub mask: Option<usize>,
-    pub value: u8,
-    pub layer: Option<LayerId>,
+    pub op: GlobalChoice,
     pub terrain: u8,
+    pub set_layer: Option<LayerId>,
+    /// Nibble layer value for "fill with layer", 1..=15.
+    pub value: u8,
+    pub remove_layer: Option<LayerId>,
+    pub invert_layer: Option<LayerId>,
     pub biome: u8,
-    pub level: i32,
+    pub height_op: meadow_core::global::HeightOp,
+    pub height: i32,
+    pub filter: meadow_core::filter::Filter,
+    pub keep_open: bool,
+}
+
+impl Default for FillDialog {
+    fn default() -> Self {
+        FillDialog {
+            open: false,
+            op: GlobalChoice::Terrain,
+            terrain: 0,
+            set_layer: None,
+            value: 8,
+            remove_layer: None,
+            invert_layer: None,
+            biome: 1,
+            height_op: meadow_core::global::HeightOp::RaiseTo,
+            height: 62,
+            filter: Default::default(),
+            keep_open: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalChoice {
+    Terrain,
+    SetLayer,
+    RemoveLayer,
+    InvertLayer,
+    Biome,
+    ResetBiomes,
+    MakeBiomesPermanent,
+    ResetWater,
+    ResetTerrain,
+    AddToSelection,
+    RemoveFromSelection,
+    Height,
 }
 
 #[derive(Default)]
@@ -505,6 +545,9 @@ impl MeadowApp {
         self.dlg_settings(ctx);
         self.dlg_configure_view(ctx);
         self.dlg_about(ctx);
+        self.eyedropper_popup(ctx);
+        self.dlg_text(ctx);
+        self.dlg_world_ops(ctx);
         if let Some(j) = &self.jar_job {
             egui::Window::new("Importing blocks").collapsible(false).show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1188,76 +1231,160 @@ impl MeadowApp {
         self.dialogs.remap.open = open;
     }
 
+    /// WorldPainter's Global Operations (Ctrl+G).
     fn dlg_fill(&mut self, ctx: &egui::Context) {
+        use meadow_core::global::{GlobalOp, HeightOp};
         let mut open = self.dialogs.fill.open;
-        let mut apply = false;
+        let mut go = false;
+        let mut undo = false;
+        let mut pick = None;
+        let mut open_rescale = false;
         let terrains = self.world.terrains.clone();
-        egui::Window::new("Fill / clear through mask").open(&mut open).show(ctx, |ui| {
+        let limits = (self.dim().limits.min_y, self.dim().limits.max_y);
+        egui::Window::new("Global Operations").open(&mut open).default_width(460.0).show(ctx, |ui| {
             let f = &mut self.dialogs.fill;
-            ui.horizontal(|ui| {
-                for (i, n) in ["Terrain", "Layer", "Clear layer", "Biome", "Water level", "Height"].iter().enumerate() {
-                    ui.selectable_value(&mut f.what, i as u8, *n);
-                }
-            });
-            match f.what {
-                0 => terrain_combo(ui, "fill_t", &terrains, &mut f.terrain),
-                1 | 2 => {
-                    let name = f.layer.and_then(|l| self.world.layer(l)).map(|l| l.name.clone()).unwrap_or_else(|| "Select…".into());
-                    egui::ComboBox::from_id_salt("fill_l").selected_text(name).show_ui(ui, |ui| {
-                        for l in &self.world.layers {
-                            ui.selectable_value(&mut f.layer, Some(l.id), &l.name);
+            ui.label("Perform a global operation:");
+            let layer_combo = |ui: &mut egui::Ui, salt: &str, v: &mut Option<LayerId>, layers: &[LayerDef]| {
+                let name = v.and_then(|l| layers.iter().find(|d| d.id == l)).map(|l| l.name.clone()).unwrap_or_else(|| "Select…".into());
+                egui::ComboBox::from_id_salt(salt).width(180.0).selected_text(name).show_ui(ui, |ui| {
+                    for l in layers.iter().filter(|l| !matches!(l.kind, LayerKind::Biome | LayerKind::Annotations)) {
+                        ui.selectable_value(v, Some(l.id), &l.name);
+                    }
+                });
+            };
+            let layers = self.world.layers.clone();
+            egui::Grid::new("global_ops").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.radio_value(&mut f.op, GlobalChoice::Terrain, "fill with terrain type:");
+                ui.add_enabled_ui(f.op == GlobalChoice::Terrain, |ui| terrain_combo(ui, "fill_t", &terrains, &mut f.terrain));
+                ui.end_row();
+                ui.radio_value(&mut f.op, GlobalChoice::SetLayer, "fill with layer:");
+                ui.add_enabled_ui(f.op == GlobalChoice::SetLayer, |ui| {
+                    ui.horizontal(|ui| {
+                        layer_combo(ui, "fill_l", &mut f.set_layer, &layers);
+                        if let Some(d) = f.set_layer.and_then(|l| layers.iter().find(|d| d.id == l))
+                            && !d.is_bits()
+                        {
+                            ui.add(egui::Slider::new(&mut f.value, 1..=15).text("amount"));
                         }
                     });
-                    if f.what == 1 {
-                        ui.add(egui::Slider::new(&mut f.value, 1..=15).text("value"));
-                    }
-                }
-                3 => {
+                });
+                ui.end_row();
+                ui.radio_value(&mut f.op, GlobalChoice::RemoveLayer, "remove a layer:");
+                ui.add_enabled_ui(f.op == GlobalChoice::RemoveLayer, |ui| layer_combo(ui, "fill_rl", &mut f.remove_layer, &layers));
+                ui.end_row();
+                ui.radio_value(&mut f.op, GlobalChoice::InvertLayer, "invert a layer:");
+                ui.add_enabled_ui(f.op == GlobalChoice::InvertLayer, |ui| layer_combo(ui, "fill_il", &mut f.invert_layer, &layers));
+                ui.end_row();
+                ui.radio_value(&mut f.op, GlobalChoice::Biome, "fill with biome:");
+                ui.add_enabled_ui(f.op == GlobalChoice::Biome, |ui| {
                     egui::ComboBox::from_id_salt("fill_b")
+                        .width(180.0)
                         .selected_text(meadow_blocks::biomes().by_numeric(f.biome).map(|b| b.name.clone()).unwrap_or_default())
                         .show_ui(ui, |ui| {
                             for b in &meadow_blocks::biomes().list {
                                 ui.selectable_value(&mut f.biome, b.numeric, &b.name);
                             }
                         });
-                }
-                4 | 5 => {
-                    ui.add(egui::DragValue::new(&mut f.level).prefix(if f.what == 4 { "level " } else { "height " }));
-                }
-                _ => {}
-            }
-            let mname = f.mask.and_then(|i| self.world.masks.get(i)).map(|m| m.name.clone()).unwrap_or_else(|| "Everywhere".into());
-            egui::ComboBox::from_id_salt("fill_m").selected_text(mname).show_ui(ui, |ui| {
-                ui.selectable_value(&mut f.mask, None, "Everywhere");
-                for (i, m) in self.world.masks.iter().enumerate() {
-                    ui.selectable_value(&mut f.mask, Some(i), &m.name);
-                }
+                });
+                ui.end_row();
+                ui.radio_value(&mut f.op, GlobalChoice::Height, "terrain height:");
+                ui.add_enabled_ui(f.op == GlobalChoice::Height, |ui| {
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("fill_h").width(170.0).selected_text(f.height_op.label()).show_ui(ui, |ui| {
+                            for o in HeightOp::ALL {
+                                ui.selectable_value(&mut f.height_op, o, o.label());
+                            }
+                        });
+                        ui.add(egui::DragValue::new(&mut f.height).range(limits.0 - limits.1..=limits.1));
+                    });
+                });
+                ui.end_row();
             });
-            apply = ui.button("Apply").clicked();
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut f.op, GlobalChoice::ResetBiomes, "reset biomes to automatic");
+                ui.radio_value(&mut f.op, GlobalChoice::MakeBiomesPermanent, "make automatic biomes permanent");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut f.op, GlobalChoice::ResetWater, "reset all water or lava");
+                ui.radio_value(&mut f.op, GlobalChoice::ResetTerrain, "reset terrain and layers to theme");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut f.op, GlobalChoice::AddToSelection, "add to selection");
+                ui.radio_value(&mut f.op, GlobalChoice::RemoveFromSelection, "remove from selection");
+            });
+            ui.separator();
+            ui.label(RichText::new("Only where (filter):").strong());
+            if let crate::filter_ui::FilterAction::PickOnMap { except } = crate::filter_ui::filter_ui(ui, &mut f.filter, &self.world, limits, "global_filter") {
+                pick = Some(except);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Other global tools:");
+                if ui.link("Change height…").clicked() {
+                    self.dialogs.world_ops.change_height = true;
+                }
+                if ui.link("Rotate…").clicked() {
+                    self.dialogs.world_ops.rotate = true;
+                }
+                if ui.link("Shift…").clicked() {
+                    self.dialogs.world_ops.shift = true;
+                }
+                if ui.link("Scale…").clicked() {
+                    self.dialogs.resize.open = true;
+                }
+                open_rescale = ui.link("Rescale height…").on_hover_text("Meadow: rescale or remap the heights").clicked();
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                let f = &mut self.dialogs.fill;
+                ui.checkbox(&mut f.keep_open, "keep this window open");
+                go = ui.button("Go").clicked();
+                undo = ui.add_enabled(self.dim().undo_name().is_some(), egui::Button::new("Undo")).clicked();
+            });
         });
-        if apply {
+        if open_rescale {
+            self.dialogs.rescale.open = true;
+        }
+        if let Some(except) = pick {
+            self.picking = Some(crate::app::PickFor::GlobalFilter { except });
+            open = false;
+        }
+        if undo {
+            self.undo();
+        }
+        if go {
             let f = &self.dialogs.fill;
-            let tool = match f.what {
-                0 => Some(Tool::PaintTerrain(f.terrain)),
-                1 | 2 => f.layer.and_then(|l| self.world.layer(l)).map(|d| {
-                    if f.what == 1 {
-                        Tool::PaintLayer { layer: d.id, value: f.value.min(d.data.max()), bits: d.is_bits(), default: d.default }
-                    } else {
-                        Tool::EraseLayer { layer: d.id, bits: d.is_bits(), default: d.default }
-                    }
-                }),
-                3 => Some(Tool::PaintBiome(f.biome)),
-                4 => Some(Tool::SetWaterLevel(f.level)),
-                5 => Some(Tool::SetHeight(f.level as f32)),
-                _ => None,
+            let layer_def = |l: Option<LayerId>| l.and_then(|l| self.world.layer(l)).cloned();
+            let op = match f.op {
+                GlobalChoice::Terrain => Some(GlobalOp::FillTerrain(f.terrain)),
+                GlobalChoice::SetLayer => layer_def(f.set_layer).map(|d| GlobalOp::FillLayer { layer: d.id, data: d.data, value: f.value.min(d.data.max()) }),
+                GlobalChoice::RemoveLayer => layer_def(f.remove_layer).map(|d| GlobalOp::RemoveLayer { layer: d.id, data: d.data, default: d.default }),
+                GlobalChoice::InvertLayer => layer_def(f.invert_layer).map(|d| GlobalOp::InvertLayer { layer: d.id, data: d.data }),
+                GlobalChoice::Biome => Some(GlobalOp::FillBiome(f.biome)),
+                GlobalChoice::ResetBiomes => Some(GlobalOp::ResetBiomes),
+                GlobalChoice::MakeBiomesPermanent => Some(GlobalOp::MakeBiomesPermanent(meadow_core::biome::AutoBiomes::new(&self.world))),
+                GlobalChoice::ResetWater => Some(GlobalOp::ResetWater),
+                GlobalChoice::ResetTerrain => Some(GlobalOp::ResetTerrain),
+                GlobalChoice::AddToSelection => Some(GlobalOp::AddToSelection),
+                GlobalChoice::RemoveFromSelection => Some(GlobalOp::RemoveFromSelection),
+                GlobalChoice::Height => Some(GlobalOp::Height { op: f.height_op, value: f.height }),
             };
-            if let Some(tool) = tool {
-                let mask = f.mask.and_then(|i| self.world.masks.get(i).cloned());
-                let d = self.dim_mut();
-                d.begin_op("Fill");
-                ops::fill_through_mask(d, &tool, mask.as_ref());
-                d.end_op();
-                self.world.dirty = true;
+            match op {
+                None => self.status = "Choose a layer first".into(),
+                Some(op) => {
+                    let filter = f.filter.is_active().then(|| f.filter.prepare(&self.world));
+                    let keep = f.keep_open;
+                    let seed = self.world.seed ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) ^ self.dim().rev();
+                    let d = self.dim_mut();
+                    d.begin_op(op.describe());
+                    let n = meadow_core::global::apply(d, &op, filter.as_ref(), seed);
+                    d.end_op();
+                    self.status = format!("{}: {n} columns changed", op.describe());
+                    self.world.dirty = true;
+                    if !keep {
+                        open = false;
+                    }
+                }
             }
         }
         self.dialogs.fill.open = open;
@@ -1639,7 +1766,7 @@ impl MeadowApp {
                 Some(i) if i < self.world.masks.len() => self.world.masks[i] = mask,
                 _ => {
                     self.world.masks.push(mask);
-                    self.mask_filter = Some(self.world.masks.len() - 1);
+                    self.set_mask_filter(Some(self.world.masks.len() - 1));
                 }
             }
             self.mask_overlay = true;
@@ -1677,7 +1804,7 @@ impl MeadowApp {
             match MaskImage::load(&path, origin, scale) {
                 Ok(img) => {
                     self.world.masks.push(CustomMask { name: name.clone(), node: MaskNode::Image(img), color: [80, 200, 255], invert: false });
-                    self.mask_filter = Some(self.world.masks.len() - 1);
+                    self.set_mask_filter(Some(self.world.masks.len() - 1));
                     self.mask_overlay = true;
                     self.defs_changed();
                 }

@@ -161,6 +161,8 @@ pub struct MapUi<'a> {
     pub brush_tool: bool,
     /// Picture of the brush (white, unrotated) and the tint to draw it with under the cursor.
     pub brush_overlay: Option<(egui::TextureId, Color32)>,
+    /// Copy Selection: the selection's size, outlined with its top-left corner at the cursor.
+    pub copy_outline: Option<(i32, i32)>,
 }
 
 const ANNOTATION_COLORS: [[u8; 3]; 16] = [
@@ -403,6 +405,14 @@ impl Map2D {
         if let Some(p) = pointer {
             let (wx, wy) = self.screen_to_world(rect, p, ppp);
             self.hover = Some((wx.floor() as i32, wy.floor() as i32));
+            if let Some((w, h)) = o.copy_outline {
+                let s = self.ppb(ppp);
+                let tl = self.world_to_screen(rect, wx.floor(), wy.floor(), ppp);
+                let br = tl + Vec2::new(w as f32 * s, h as f32 * s);
+                let pts = vec![tl, Pos2::new(br.x, tl.y), br, Pos2::new(tl.x, br.y), tl];
+                painter.add(Shape::line(pts.clone(), black));
+                painter.extend(Shape::dashed_line(&pts, white, 4.0, 6.0));
+            }
             if o.tool_active && o.brush_tool {
                 let r = (o.brush.radius.max(0.5) * self.ppb(ppp)).max(1.0);
                 let rotation = if o.brush.shape.rotates() { o.brush.rotation.to_radians() } else { 0.0 };
@@ -566,6 +576,35 @@ fn pattern_hit(p: &Pattern, x: i32, y: i32) -> bool {
 }
 
 /// Render one tile to an image at 128 >> lod resolution.
+impl Map2D {
+    /// File › Export › As image file: the whole dimension, one pixel per block, as on screen
+    /// (without grid or brush).
+    pub fn export_image(&self, world: &World, dim: &Dimension, style: &MapStyle, path: &std::path::Path) -> anyhow::Result<(u32, u32)> {
+        let Some((tx0, ty0, tx1, ty1)) = dim.tile_bounds() else { anyhow::bail!("the dimension is empty") };
+        let (w, h) = (((tx1 - tx0 + 1) * TILE_SIZE) as u32, ((ty1 - ty0 + 1) * TILE_SIZE) as u32);
+        if (w as u64) * (h as u64) > 400_000_000 {
+            anyhow::bail!("the map is too large to export as one image ({w} × {h})");
+        }
+        let infos = meadow_blocks::state::info_snapshot();
+        let bg = style.background;
+        let mut img = image::RgbImage::from_pixel(w, h, image::Rgb(bg));
+        let coords: Vec<(i32, i32)> = (ty0..=ty1).flat_map(|ty| (tx0..=tx1).map(move |tx| (tx, ty))).collect();
+        let tiles: Vec<((i32, i32), egui::ColorImage)> = coords
+            .par_iter()
+            .filter_map(|&(tx, ty)| render_tile(world, dim, tx, ty, 0, style, &infos).map(|i| ((tx, ty), i)))
+            .collect();
+        for ((tx, ty), t) in tiles {
+            let (ox, oy) = (((tx - tx0) * TILE_SIZE) as u32, ((ty - ty0) * TILE_SIZE) as u32);
+            for (k, c) in t.pixels.iter().enumerate() {
+                let (x, y) = ((k % t.size[0]) as u32, (k / t.size[0]) as u32);
+                img.put_pixel(ox + x, oy + y, image::Rgb([c.r(), c.g(), c.b()]));
+            }
+        }
+        img.save(path)?;
+        Ok((w, h))
+    }
+}
+
 pub fn render_tile(world: &World, dim: &Dimension, tx: i32, ty: i32, lod: u8, style: &MapStyle, infos: &[StateInfo]) -> Option<egui::ColorImage> {
     let tile = dim.tile(tx, ty)?;
     let step = 1i32 << lod;
@@ -602,6 +641,15 @@ pub fn render_tile(world: &World, dim: &Dimension, tx: i32, ty: i32, lod: u8, st
             }
         };
         if w > h { w } else { own }
+    };
+    // The selection: a light yellow wash with a dashed edge.
+    let selection = tile.layer(meadow_core::filter::SELECTION).filter(|d| !d.is_uniform(0));
+    let selected = |lx: i32, ly: i32| -> bool {
+        if (0..TILE_SIZE).contains(&lx) && (0..TILE_SIZE).contains(&ly) {
+            selection.is_some_and(|d| d.get(local_index(lx, ly)) != 0)
+        } else {
+            meadow_core::filter::in_selection(dim, ox + lx, oy + ly)
+        }
     };
     let mut px = vec![Color32::BLACK; n * n];
     for py in 0..n {
@@ -648,7 +696,7 @@ pub fn render_tile(world: &World, dim: &Dimension, tx: i32, ty: i32, lod: u8, st
                         LayerKind::Caverns => mix(hex(0xFF00FF), c, alpha(15)),
                         LayerKind::Chasms => mix(hex(0xC000FF), c, alpha(15)),
                         LayerKind::Resources => mix(hex(0x0000FF), c, alpha(15)),
-                        LayerKind::Annotations => mix(ANNOTATION_COLORS[(v & 15) as usize].map(|x| x as i32), c, 192),
+                        LayerKind::Annotations => mix(ANNOTATION_COLORS[meadow_core::layer::annotation_wool_index(v)].map(|x| x as i32), c, 192),
                         LayerKind::Biome => {
                             let b = meadow_blocks::biomes().by_numeric(v).map(|b| b.color).unwrap_or([255, 0, 255]);
                             mix(b.map(|x| x as i32), c, 128)
@@ -678,6 +726,14 @@ pub fn render_tile(world: &World, dim: &Dimension, tx: i32, ty: i32, lod: u8, st
                     fluid(lx, ly - 1, water) - water,
                 );
                 c = multiply(c, style.light.brighten(f_e, f_w, f_s, f_n, style.hillshade));
+            }
+            if selection.is_some() && selected(lx, ly) {
+                let edge = !selected(lx + step, ly) || !selected(lx - step, ly) || !selected(lx, ly + step) || !selected(lx, ly - step);
+                c = if edge {
+                    if (wx + wy).rem_euclid(8) < 4 { [0, 0, 0] } else { [255, 255, 255] }
+                } else {
+                    mix([255, 255, 96], c, 90)
+                };
             }
             px[py * n + pxx] = Color32::from_rgb(c[0].clamp(0, 255) as u8, c[1].clamp(0, 255) as u8, c[2].clamp(0, 255) as u8);
         }
