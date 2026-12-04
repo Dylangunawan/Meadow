@@ -89,6 +89,15 @@ pub struct Settings {
     pub light: crate::map2d::LightOrigin,
     pub show_biomes: bool,
     pub show_layer_overlays: bool,
+    /// WorldPainter's toolbar under the menu bar.
+    pub show_toolbar: bool,
+    /// Circle of the Minecraft render distance around the cursor (toolbar "View distance").
+    pub show_view_distance: bool,
+    pub view_distance_chunks: i32,
+    /// Circles of how far a player walks in 5 minutes, a day, and a day and night.
+    pub show_walking_distance: bool,
+    /// How the 2D map colours the ground.
+    pub terrain_mode: crate::map2d::TerrainMode,
     /// Opacity (0..1) of the brush picture drawn under the cursor; 0 turns it off.
     pub brush_overlay: f32,
     pub brush_overlay_color: [u8; 3],
@@ -140,6 +149,11 @@ impl Default for Settings {
             light: crate::map2d::LightOrigin::NorthWest,
             show_biomes: false,
             show_layer_overlays: true,
+            show_toolbar: true,
+            show_view_distance: false,
+            view_distance_chunks: 12,
+            show_walking_distance: false,
+            terrain_mode: crate::map2d::TerrainMode::Terrain,
             brush_overlay: 0.10,
             brush_overlay_color: [0, 0, 0],
             colors_from_jar: None,
@@ -155,6 +169,36 @@ impl Default for Settings {
 
 /// WorldPainter's default map background (light cyan, also used for Void).
 pub const DEFAULT_BACKGROUND: [u8; 3] = [0xC0, 0xFF, 0xFF];
+
+/// WorldPainter's custom brushes folder: every image in it (one panel per sub-folder) becomes a
+/// brush.
+pub fn brushes_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("brushes"))
+}
+
+/// Load the custom brushes; returns how many.
+pub fn load_custom_brushes() -> usize {
+    match brushes_dir() {
+        Some(d) => {
+            let _ = std::fs::create_dir_all(&d);
+            meadow_core::brushes::load_custom_brushes(&d)
+        }
+        None => 0,
+    }
+}
+
+/// Show a folder in the system file manager.
+pub fn open_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let cmd = if cfg!(target_os = "windows") {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(cmd).arg(dir).spawn().map(|_| ())
+}
 
 pub fn config_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("net", "Meadow", "Meadow").map(|d| d.config_dir().to_owned())

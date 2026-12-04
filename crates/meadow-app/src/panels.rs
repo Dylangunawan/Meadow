@@ -18,30 +18,42 @@ pub fn new_layer(name: &str, kind: LayerKind, data: DataSize, color: [u8; 3]) ->
 
 impl MeadowApp {
     pub fn panel_tools(&mut self, ui: &mut egui::Ui) {
-        let button = |ui: &mut egui::Ui, current: ToolChoice, info: &crate::app::ToolInfo| -> bool {
-            let w = (ui.available_width() / 4.0 - 4.0).max(48.0);
-            ui.add_sized([w, 24.0], egui::Button::selectable(current == info.tool, info.name)).on_hover_text(info.tip).clicked()
-        };
+        use crate::app::PaletteEntry;
+        let has_selection = meadow_core::selection::has_selection(self.dim());
+        let w = ((ui.available_width() - 12.0) / 4.0).max(48.0);
         // WorldPainter's tool grid, 4 columns, in its order.
         egui::Grid::new("wp_tools").num_columns(4).spacing([4.0, 4.0]).show(ui, |ui| {
-            for (k, info) in ToolChoice::WORLDPAINTER.iter().enumerate() {
-                if button(ui, self.tool, info) {
-                    self.tool = info.tool;
+            for (k, entry) in ToolChoice::PALETTE.iter().enumerate() {
+                match *entry {
+                    PaletteEntry::Tool(t) => {
+                        let info = t.info().unwrap();
+                        let enabled = t != ToolChoice::CopySelection || has_selection;
+                        let r = ui.add_enabled(enabled, egui::Button::selectable(self.tool == t, info.name).min_size(egui::vec2(w, 24.0)));
+                        if r.on_hover_text(info.tip).on_disabled_hover_text("Make a selection first (Select tool)").clicked() {
+                            self.set_tool(t);
+                        }
+                    }
+                    PaletteEntry::GlobalOps => {
+                        if ui.add(egui::Button::new("Global ops").min_size(egui::vec2(w, 24.0))).on_hover_text("Global operations: fill, clear or reset the whole map through a filter (Ctrl+G)").clicked() {
+                            self.dialogs.fill.open = true;
+                        }
+                    }
+                    PaletteEntry::ClearSelection => {
+                        if ui.add_enabled(has_selection, egui::Button::new("Clear sel.").min_size(egui::vec2(w, 24.0))).on_hover_text("Clear Selection").clicked() {
+                            self.clear_selection();
+                        }
+                    }
                 }
                 if k % 4 == 3 {
                     ui.end_row();
                 }
             }
-            if ui.add_sized([(ui.available_width() - 4.0).max(48.0), 24.0], egui::Button::new("Global ops")).on_hover_text("Fill, clear or reset the whole map through a filter (Ctrl+G)").clicked() {
-                self.dialogs.fill.open = true;
-            }
-            ui.end_row();
         });
         ui.label(RichText::new("Meadow extras").small().weak());
         egui::Grid::new("meadow_tools").num_columns(4).spacing([4.0, 4.0]).show(ui, |ui| {
             for (k, info) in ToolChoice::EXTRAS.iter().enumerate() {
-                if button(ui, self.tool, info) {
-                    self.tool = info.tool;
+                if ui.add(egui::Button::selectable(self.tool == info.tool, info.name).min_size(egui::vec2(w, 24.0))).on_hover_text(info.tip).clicked() {
+                    self.set_tool(info.tool);
                 }
                 if k % 4 == 3 {
                     ui.end_row();
@@ -49,11 +61,105 @@ impl MeadowApp {
             }
         });
         ui.separator();
-        // Tool settings
+        self.tool_settings(ui);
+    }
+
+    /// WorldPainter's Tool Settings: what the tool does, and its options.
+    fn tool_settings(&mut self, ui: &mut egui::Ui) {
+        let bullets = |ui: &mut egui::Ui, lines: &[&str]| {
+            for l in lines {
+                ui.label(RichText::new(format!("• {l}")).small());
+            }
+        };
+        let title = match self.tool {
+            ToolChoice::None => "No tool".to_string(),
+            t => t.info().map(|i| i.tip.split(':').next().unwrap_or(i.name).to_string()).unwrap_or_else(|| t.name().to_string()),
+        };
+        ui.label(RichText::new(title).strong());
+        let paint_line = |app: &Self, ui: &mut egui::Ui| {
+            ui.label(format!("Paint: {}", app.paint_name()));
+        };
         match self.tool {
-            ToolChoice::SprayPaint | ToolChoice::Pencil | ToolChoice::Fill => {
-                ui.label(format!("Paint: {}", self.paint_name()));
-                ui.label(RichText::new("Pick a terrain, layer or biome to paint with. Right-click removes it.").small().weak());
+            ToolChoice::SprayPaint => {
+                paint_line(self, ui);
+                bullets(ui, &[
+                    "Left-click to spray paint the selected paint",
+                    "Right-click with a layer to remove the layer",
+                    "Right-click with a terrain to reset to the theme",
+                    "Right-click with a biome to reset to auto biome",
+                ]);
+            }
+            ToolChoice::Pencil => {
+                paint_line(self, ui);
+                bullets(ui, &["Drag for freeform lines", "Click for dots", "Shift+click for straight lines", "Hold Ctrl for 45 degree angles", "Right mouse button undoes"]);
+            }
+            ToolChoice::Fill => {
+                paint_line(self, ui);
+                ui.radio_value(&mut self.opts.fill_raise, false, "Apply paint");
+                bullets(ui, &["Left-click to fill with the selected paint", "Right-click with a layer to remove the layer", "Right-click with a terrain to reset to the theme", "Right-click with a biome to reset to auto biome"]);
+                ui.radio_value(&mut self.opts.fill_raise, true, "Raise terrain");
+                ui.add_enabled_ui(self.opts.fill_raise, |ui| {
+                    ui.indent("fill_raise", |ui| {
+                        if ui.checkbox(&mut self.opts.fill_raise_theme, "Apply theme").changed() && self.opts.fill_raise_theme {
+                            self.opts.fill_raise_paint = false;
+                        }
+                        if ui.checkbox(&mut self.opts.fill_raise_paint, "Apply paint").changed() && self.opts.fill_raise_paint {
+                            self.opts.fill_raise_theme = false;
+                        }
+                    });
+                });
+                bullets(ui, &["Click to raise the terrain of a bounded area to its level plus one"]);
+            }
+            ToolChoice::Text => {
+                paint_line(self, ui);
+                bullets(ui, &["Click to write text with the selected paint, its top-left corner at the cursor"]);
+            }
+            ToolChoice::Flood => bullets(ui, &["Left-click on dry land to flood it with water, or on water to raise it", "Right-click on water to lower it", "Click on lava to turn it into water"]),
+            ToolChoice::FloodLava => bullets(ui, &["Left-click on dry land to flood it with lava, or on lava to raise it", "Right-click on lava to lower it", "Click on water to turn it into lava"]),
+            ToolChoice::Sponge => bullets(ui, &["Left-click to remove water and lava", "Right-click to reset to the default fluid type and height"]),
+            ToolChoice::Eyedropper => bullets(ui, &["Click the map to pick the terrain, layer, biome or annotation there as the paint", "Esc to cancel"]),
+            ToolChoice::Height => {
+                bullets(ui, &["Left-click to raise the terrain", "Right-click to lower the terrain", "Stays within the filter's height range"]);
+                ui.checkbox(&mut self.opts.theme_height, "Apply theme");
+            }
+            ToolChoice::Flatten => {
+                bullets(ui, &["Click to flatten the surrounding terrain to the level at that location"]);
+                use meadow_core::ops::FlattenMode;
+                ui.radio_value(&mut self.opts.flatten_mode, FlattenMode::Both, "Flatten in both directions");
+                ui.radio_value(&mut self.opts.flatten_mode, FlattenMode::RaiseOnly, "Only raise terrain");
+                ui.radio_value(&mut self.opts.flatten_mode, FlattenMode::LowerOnly, "Only lower terrain");
+                ui.checkbox(&mut self.opts.theme_flatten, "Apply theme");
+            }
+            ToolChoice::Smooth => {
+                bullets(ui, &["Click to smooth the terrain out"]);
+                ui.checkbox(&mut self.opts.theme_smooth, "Apply theme");
+            }
+            ToolChoice::RaiseMountain => {
+                bullets(ui, &["Left-click to raise a mountain in the shape of the brush with its base at bedrock", "Right-click to dig a hole in the shape of the brush with its base at the build limit"]);
+                ui.checkbox(&mut self.opts.theme_mountain, "Apply theme");
+            }
+            ToolChoice::Spawn => bullets(ui, &["Click to set the location of the initial spawn point"]),
+            ToolChoice::RaisePyramid => bullets(ui, &["Click to raise a four-sided sandstone pyramid from the ground"]),
+            ToolChoice::RaiseRotatedPyramid => bullets(ui, &["Click to raise a 45° rotated four-sided sandstone pyramid from the ground"]),
+            ToolChoice::EditSelection => bullets(ui, &["Left-click to add to the selection", "Right-click to remove from the selection"]),
+            ToolChoice::CopySelection => {
+                bullets(ui, &["Click to copy the selection with its top-left corner at the cursor"]);
+                let c = &mut self.opts.copy;
+                ui.label("Copy:");
+                ui.indent("copy_what", |ui| {
+                    ui.checkbox(&mut c.terrain_height, "terrain height");
+                    ui.checkbox(&mut c.terrain_type, "terrain type");
+                    ui.checkbox(&mut c.fluids, "fluid height and type");
+                    ui.checkbox(&mut c.layers, "layers");
+                    ui.checkbox(&mut c.biomes, "biomes");
+                    ui.checkbox(&mut c.annotations, "annotations");
+                });
+                ui.label("Options:");
+                ui.indent("copy_opts", |ui| {
+                    ui.checkbox(&mut c.blend_edges, "blend edges (slow!)");
+                    ui.checkbox(&mut c.create_new_tiles, "create new tiles");
+                    ui.checkbox(&mut c.remove_existing, "remove existing layers");
+                });
             }
             ToolChoice::SetHeight => {
                 ui.horizontal(|ui| {
@@ -113,6 +219,31 @@ impl MeadowApp {
                 }
             });
         });
+        // Custom brushes, one group per folder (WorldPainter shows each in its own panel).
+        let custom = meadow_core::brushes::custom_brushes();
+        let mut groups: Vec<String> = custom.iter().map(|(_, c)| c.group.clone()).collect();
+        groups.dedup();
+        for group in groups {
+            ui.label(RichText::new(&group).small().weak());
+            ui.scope(|ui| {
+                ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
+                egui::Grid::new(("custom_brushes", &group)).num_columns(3).spacing([2.0, 2.0]).show(ui, |ui| {
+                    for (k, (b, _)) in custom.iter().filter(|(_, c)| c.group == group).enumerate() {
+                        let kind = BrushKind { shape: meadow_core::ops::BrushShape::Bitmap(*b), falloff: meadow_core::ops::Falloff::Constant };
+                        let selected = kind == current;
+                        let rotation = if selected { self.brush.rotation } else { 0.0 };
+                        let tex = self.brush_icons.thumbnail(&ctx, kind, rotation, px, dark);
+                        let image = egui::Image::new(&tex).fit_to_exact_size(egui::vec2(ICON, ICON));
+                        if ui.add(egui::Button::image(image).selected(selected)).on_hover_text(kind.name()).clicked() {
+                            kind.apply_to(&mut self.brush);
+                        }
+                        if k % 3 == 2 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+        }
         ui.label(RichText::new(current.name()).small().weak());
         ui.separator();
         egui::Grid::new("brush_settings").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -131,22 +262,34 @@ impl MeadowApp {
             ui.label("Roughness");
             ui.add(egui::Slider::new(&mut self.brush.roughness, 0.0..=1.0)).on_hover_text("Meadow extra: noisy brush edges");
             ui.end_row();
-            ui.label("Only on");
-            let current = self.mask_filter.and_then(|i| self.world.masks.get(i)).map(|m| m.name.clone()).unwrap_or_else(|| "everything".into());
-            egui::ComboBox::from_id_salt("filter").selected_text(current).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.mask_filter, None, "everything");
-                for (i, m) in self.world.masks.iter().enumerate() {
-                    ui.selectable_value(&mut self.mask_filter, Some(i), format!("Custom mask: {}", m.name));
-                }
-            });
-            ui.end_row();
         });
-        if self.mask_filter.is_some() {
-            ui.checkbox(&mut self.mask_overlay, "Highlight filter on the map");
+        // WorldPainter's "Options": the filter (paint tools and the other tools each have one).
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Options").strong());
+            ui.label(RichText::new(if self.tool.is_paint_tool() { "(paint tools)" } else { "(other tools)" }).small().weak())
+                .on_hover_text("Like WorldPainter, paint tools and the other tools each keep their own brush, intensity, rotation and filter");
+        });
+        if self.tool.uses_filter() || self.tool == ToolChoice::None {
+            let limits = (self.dim().limits.min_y, self.dim().limits.max_y);
+            let world = std::mem::take(&mut self.filter);
+            let mut f = world;
+            let action = crate::filter_ui::filter_ui(ui, &mut f, &self.world, limits, "brush_filter");
+            self.filter = f;
+            if let crate::filter_ui::FilterAction::PickOnMap { except } = action {
+                self.picking = Some(crate::app::PickFor::Filter { except });
+                self.status = "Click on the map to select a terrain, layer, biome or annotation. Press Esc to cancel.".into();
+            }
+            if self.active_mask().is_some() {
+                ui.checkbox(&mut self.mask_overlay, "Highlight the mask on the map");
+            }
+        } else {
+            ui.label(RichText::new("This tool has no filter.").small().weak());
         }
     }
 
     pub fn panel_terrain(&mut self, ui: &mut egui::Ui) {
+        let mut export_terrain = None;
         let mut edit = None;
         let mut select = None;
         ui.horizontal_wrapped(|ui| {
@@ -170,6 +313,10 @@ impl MeadowApp {
                             edit = Some(t.id);
                             ui.close();
                         }
+                        if ui.button("Export to file…").clicked() {
+                            export_terrain = Some(t.id);
+                            ui.close();
+                        }
                     });
                 }
             }
@@ -187,6 +334,17 @@ impl MeadowApp {
         if let Some(id) = edit {
             self.dialogs.terrain_editor.open_for(&self.world, id);
         }
+        if let Some(id) = export_terrain
+            && let Some(p) = rfd::FileDialog::new()
+                .add_filter("Meadow terrain", &[crate::world_dialogs::files::TERRAIN_EXT])
+                .set_file_name(format!("{}.{}", self.world.terrain(id).name, crate::world_dialogs::files::TERRAIN_EXT))
+                .save_file()
+        {
+            match crate::world_dialogs::files::export_terrain(&self.world, id, &p) {
+                Ok(()) => self.toast(format!("Exported {}", p.display())),
+                Err(e) => self.error(e),
+            }
+        }
     }
 
     pub fn panel_layers(&mut self, ui: &mut egui::Ui) {
@@ -194,14 +352,28 @@ impl MeadowApp {
         let mut edit = None;
         let mut remove = None;
         let mut toggle_overlay = None;
+        let mut solo_change = None;
+        let mut export_layer = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Show · Solo").small().weak());
+            egui::ComboBox::from_id_salt("terrain_mode").selected_text(self.settings.terrain_mode.name()).show_ui(ui, |ui| {
+                for m in crate::map2d::TerrainMode::ALL {
+                    ui.selectable_value(&mut self.settings.terrain_mode, m, m.name());
+                }
+            });
+        });
         for l in &self.world.layers {
             if matches!(l.kind, LayerKind::Biome | LayerKind::PaintedMask | LayerKind::Populate) {
                 continue;
             }
             ui.horizontal(|ui| {
                 let mut shown = !self.hidden_layers.contains(&l.id);
-                if ui.checkbox(&mut shown, "").on_hover_text("Whether or not to display this layer").changed() {
+                if ui.checkbox(&mut shown, "").on_hover_text("Show: whether or not to display this layer").changed() {
                     toggle_overlay = Some(l.id);
+                }
+                let mut solo = self.solo_layer == Some(l.id);
+                if ui.checkbox(&mut solo, "").on_hover_text("Solo: display only this layer").changed() {
+                    solo_change = Some(solo.then_some(l.id));
                 }
                 swatch(ui, l.color);
                 let sel = self.layer == Some(l.id) && self.paint_kind == PaintKind::Layer;
@@ -218,6 +390,10 @@ impl MeadowApp {
                             edit = Some(l.id);
                             ui.close();
                         }
+                        if ui.button("Export to file…").clicked() {
+                            export_layer = Some(l.id);
+                            ui.close();
+                        }
                         if ui.button("Delete layer").clicked() {
                             remove = Some(l.id);
                             ui.close();
@@ -227,6 +403,20 @@ impl MeadowApp {
                     edit = Some(l.id);
                 }
             });
+        }
+        if let Some(solo) = solo_change {
+            self.solo_layer = solo;
+        }
+        if let Some(id) = export_layer
+            && let Some(p) = rfd::FileDialog::new()
+                .add_filter("Meadow layer", &[crate::world_dialogs::files::LAYER_EXT])
+                .set_file_name(format!("{}.{}", self.world.layer(id).map(|l| l.name.as_str()).unwrap_or("layer"), crate::world_dialogs::files::LAYER_EXT))
+                .save_file()
+        {
+            match crate::world_dialogs::files::export_layer(&self.world, id, &p) {
+                Ok(()) => self.toast(format!("Exported {}", p.display())),
+                Err(e) => self.error(e),
+            }
         }
         if let Some(id) = toggle_overlay {
             if let Some(i) = self.hidden_layers.iter().position(|x| *x == id) {
@@ -297,12 +487,15 @@ impl MeadowApp {
     pub fn panel_masks(&mut self, ui: &mut egui::Ui) {
         let mut remove = None;
         let mut edit = None;
+        let mut toggle = None;
+        let current = self.active_mask();
         for (i, m) in self.world.masks.iter().enumerate() {
             ui.horizontal(|ui| {
                 swatch(ui, m.color);
-                let r = ui.selectable_label(self.mask_filter == Some(i), &m.name).on_hover_text(m.node.describe());
+                let active = current == Some(i);
+                let r = ui.selectable_label(active, &m.name).on_hover_text(format!("{}\nClick to limit the brush to this mask (filter: only on)", m.node.describe()));
                 if r.clicked() {
-                    self.mask_filter = if self.mask_filter == Some(i) { None } else { Some(i) };
+                    toggle = Some(if active { None } else { Some(i) });
                 }
                 if ui.small_button("edit").clicked() {
                     edit = Some(i);
@@ -312,9 +505,24 @@ impl MeadowApp {
                 }
             });
         }
+        if let Some(t) = toggle {
+            self.set_mask_filter(t);
+        }
         if let Some(i) = remove {
             self.world.masks.remove(i);
-            self.mask_filter = None;
+            // Drop filter items that pointed at this mask and renumber the later ones.
+            for f in [&mut self.filter, &mut self.other_filter] {
+                for list in [&mut f.only_on, &mut f.except_on] {
+                    list.retain(|it| !matches!(it, meadow_core::filter::FilterItem::Mask(m) if *m == i));
+                    for it in list.iter_mut() {
+                        if let meadow_core::filter::FilterItem::Mask(m) = it
+                            && *m > i
+                        {
+                            *m -= 1;
+                        }
+                    }
+                }
+            }
             self.defs_changed();
         }
         if let Some(i) = edit {
@@ -338,9 +546,9 @@ impl MeadowApp {
                 def.hidden = true;
                 let id = self.world.add_layer(def);
                 self.world.masks.push(CustomMask { name: format!("Painted mask {n}"), node: MaskNode::Painted(id), color: [255, 60, 60], invert: false });
-                self.mask_filter = Some(self.world.masks.len() - 1);
+                self.set_mask_filter(Some(self.world.masks.len() - 1));
                 self.paint_mask_layer = Some(id);
-                self.tool = ToolChoice::Mask;
+                self.set_tool(ToolChoice::Mask);
                 self.defs_changed();
             }
         });

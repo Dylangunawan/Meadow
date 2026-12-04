@@ -3,7 +3,7 @@
 //! A bitmap brush is a square greyscale image stretched over the brush's diameter; the grey value
 //! is the brush strength. Meadow draws its own images rather than shipping WorldPainter's files.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,25 +18,89 @@ pub enum BitmapBrush {
     Noise,
     /// A network of cracks, like dried mud.
     Cracks,
+    /// An image from the custom brushes folder (index into `custom_brushes()`).
+    Custom(u16),
+}
+
+/// A greyscale image loaded as a brush (WorldPainter's custom brushes).
+#[derive(Debug, Clone)]
+pub struct CustomBrush {
+    pub name: String,
+    /// The folder it came from (WorldPainter shows one panel per folder).
+    pub group: String,
+    pub pixels: Arc<Vec<u8>>,
+}
+
+static CUSTOM: parking_lot::RwLock<Vec<CustomBrush>> = parking_lot::RwLock::new(Vec::new());
+
+/// Load (or replace, by group and name) a custom brush from a greyscale image; it is scaled to
+/// `SIZE` x `SIZE`. Returns the brush.
+pub fn add_custom_brush(name: &str, group: &str, img: &image::DynamicImage) -> BitmapBrush {
+    let g = img.to_luma8();
+    let g = image::imageops::resize(&g, SIZE as u32, SIZE as u32, image::imageops::FilterType::Triangle);
+    let b = CustomBrush { name: name.to_string(), group: group.to_string(), pixels: Arc::new(g.into_raw()) };
+    let mut list = CUSTOM.write();
+    let i = match list.iter().position(|c| c.name == b.name && c.group == b.group) {
+        Some(i) => {
+            list[i] = b;
+            i
+        }
+        None => {
+            list.push(b);
+            list.len() - 1
+        }
+    };
+    BitmapBrush::Custom(i as u16)
+}
+
+/// All loaded custom brushes, in load order.
+pub fn custom_brushes() -> Vec<(BitmapBrush, CustomBrush)> {
+    CUSTOM.read().iter().enumerate().map(|(i, c)| (BitmapBrush::Custom(i as u16), c.clone())).collect()
+}
+
+/// Load every image in `dir` (and its sub-folders, one group per folder) as custom brushes.
+pub fn load_custom_brushes(dir: &std::path::Path) -> usize {
+    let mut n = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let group = if d == dir { "Custom brushes".to_string() } else { d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() };
+        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"].iter().any(|e| x.eq_ignore_ascii_case(e)))
+                && let Ok(img) = image::open(&p)
+            {
+                let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                add_custom_brush(&name, &group, &img);
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 impl BitmapBrush {
     pub const ALL: [BitmapBrush; 2] = [BitmapBrush::Noise, BitmapBrush::Cracks];
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            BitmapBrush::Noise => "Noise",
-            BitmapBrush::Cracks => "Cracks",
+            BitmapBrush::Noise => "Noise".into(),
+            BitmapBrush::Cracks => "Cracks".into(),
+            BitmapBrush::Custom(i) => CUSTOM.read().get(i as usize).map(|c| c.name.clone()).unwrap_or_else(|| "Custom brush".into()),
         }
     }
 
     /// The image, `SIZE` x `SIZE` grey values, row-major from the top (north) left.
-    pub fn pixels(self) -> &'static [u8] {
-        static NOISE: OnceLock<Vec<u8>> = OnceLock::new();
-        static CRACKS: OnceLock<Vec<u8>> = OnceLock::new();
+    pub fn pixels(self) -> Arc<Vec<u8>> {
+        static NOISE: OnceLock<Arc<Vec<u8>>> = OnceLock::new();
+        static CRACKS: OnceLock<Arc<Vec<u8>>> = OnceLock::new();
         match self {
-            BitmapBrush::Noise => NOISE.get_or_init(|| render(noise_at)),
-            BitmapBrush::Cracks => CRACKS.get_or_init(|| render(cracks_at)),
+            BitmapBrush::Noise => NOISE.get_or_init(|| Arc::new(render(noise_at))).clone(),
+            BitmapBrush::Cracks => CRACKS.get_or_init(|| Arc::new(render(cracks_at))).clone(),
+            BitmapBrush::Custom(i) => CUSTOM.read().get(i as usize).map(|c| c.pixels.clone()).unwrap_or_else(|| Arc::new(vec![0; SIZE * SIZE])),
         }
     }
 
@@ -48,6 +112,7 @@ impl BitmapBrush {
             return 0.0;
         }
         let px = self.pixels();
+        let px = px.as_slice();
         let max = (SIZE - 1) as f32;
         let fx = (u + 1.0) * 0.5 * max;
         let fy = (v + 1.0) * 0.5 * max;
@@ -144,11 +209,17 @@ mod tests {
             assert!(hi > 180 && hi - lo > 80, "{b:?}: {lo}..{hi}");
             assert_eq!(b.sample(1.5, 0.0), 0.0);
         }
+        // Custom brushes come from images.
+        let img = image::DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 64, |x, _| image::Luma([(x * 4) as u8])));
+        let c = add_custom_brush("ramp", "test", &img);
+        assert!(c.sample(0.9, 0.0) > c.sample(-0.9, 0.0) + 0.5);
+        assert_eq!(c.name(), "ramp");
+        assert!(custom_brushes().iter().any(|(b, _)| *b == c));
         // Optional: write the images out to look at them.
         if let Ok(dir) = std::env::var("MEADOW_DUMP_BRUSHES") {
             for b in BitmapBrush::ALL {
                 let mut pgm = format!("P5 {SIZE} {SIZE} 255\n").into_bytes();
-                pgm.extend_from_slice(b.pixels());
+                pgm.extend_from_slice(&b.pixels());
                 std::fs::write(std::path::Path::new(&dir).join(format!("{}.pgm", b.name())), pgm).unwrap();
             }
         }

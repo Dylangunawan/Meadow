@@ -14,8 +14,9 @@ use crate::layer::LayerId;
 use crate::terrain::{Material, TerrainId};
 use crate::tile::{TILE_MASK, TILE_SHIFT, TILE_SIZE, Tile, local_index};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum DimensionKind {
+    #[default]
     Overworld,
     Nether,
     End,
@@ -89,6 +90,10 @@ pub struct Dimension {
     undo: UndoState,
     #[serde(skip)]
     rev: u64,
+    /// A theme edited in Dimension properties (saved in the world file's extras); `None`
+    /// means WorldPainter's default theme.
+    #[serde(skip)]
+    pub custom_theme: Option<crate::theme::Theme>,
 }
 
 mod tile_map {
@@ -122,11 +127,20 @@ impl Dimension {
             tiles: FxHashMap::default(),
             undo: UndoState::default(),
             rev: 1,
+            custom_theme: None,
         }
     }
 
     /// The theme used for automatic terrain (WorldPainter's default theme for this dimension).
     pub fn theme(&self) -> crate::theme::Theme {
+        match &self.custom_theme {
+            Some(t) => crate::theme::Theme { water: self.default_water_level, ..t.clone() },
+            None => self.default_theme(),
+        }
+    }
+
+    /// WorldPainter's default theme for this dimension.
+    pub fn default_theme(&self) -> crate::theme::Theme {
         crate::theme::Theme::default_for(self.default_terrain, self.limits.min_y, self.limits.max_y, self.default_water_level)
     }
 
@@ -410,6 +424,14 @@ impl Dimension {
     pub fn undo_name(&self) -> Option<&str> {
         self.undo.undo.last().map(|(n, _)| n.as_str())
     }
+    /// Names of the undoable edits, oldest first.
+    pub fn undo_names(&self) -> Vec<String> {
+        self.undo.undo.iter().map(|(n, _)| n.clone()).collect()
+    }
+    /// Names of the redoable edits, the next one last.
+    pub fn redo_names(&self) -> Vec<String> {
+        self.undo.redo.iter().map(|(n, _)| n.clone()).collect()
+    }
     pub fn redo_name(&self) -> Option<&str> {
         self.undo.redo.last().map(|(n, _)| n.as_str())
     }
@@ -433,6 +455,19 @@ impl Dimension {
                 Arc::make_mut(self.tiles.get_mut(&k).unwrap()).compact_layers(default_of);
             }
         }
+    }
+
+    /// Replace every tile with `f(tile)` (whole-dimension transforms such as rotate and shift).
+    /// These can't be undone, so the history is cleared.
+    pub fn transform_tiles(&mut self, f: impl Fn(&Tile) -> Tile) {
+        let old = std::mem::take(&mut self.tiles);
+        for t in old.values() {
+            let mut n = f(t);
+            n.touch();
+            self.tiles.insert((n.tx, n.ty), Arc::new(n));
+        }
+        self.rev += 1;
+        self.clear_history();
     }
 
     /// Set of tiles that contain non-default data for `layer`.

@@ -113,6 +113,11 @@ pub struct BrushIcons {
 const OVERLAY_SIZE: usize = 256;
 
 impl BrushIcons {
+    /// Forget all pictures (custom brushes were reloaded).
+    pub fn clear(&mut self) {
+        self.textures.clear();
+    }
+
     fn get(&mut self, ctx: &egui::Context, key: Key, margin: f32) -> TextureHandle {
         if let Some(t) = self.textures.get(&key) {
             return t.clone();

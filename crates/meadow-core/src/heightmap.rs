@@ -396,6 +396,20 @@ pub fn export_png16(dim: &Dimension, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Export heights as a 16-bit PNG with grey value = (height − lowest build limit) × `scale`
+/// (WorldPainter's "Export as height map": 1:1, or 1:256 keeping fractions).
+pub fn export_png16_scaled(dim: &Dimension, path: &Path, scale: f32) -> Result<()> {
+    let Some((x0, y0, x1, y1)) = dim.block_bounds() else { bail!("empty dimension") };
+    let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let mut img = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::new(w, h);
+    for (px, py, p) in img.enumerate_pixels_mut() {
+        let hv = dim.height(x0 + px as i32, y0 + py as i32).unwrap_or(dim.limits.min_y as f32);
+        p.0[0] = ((hv - dim.limits.min_y as f32) * scale).round().clamp(0.0, 65535.0) as u16;
+    }
+    img.save(path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

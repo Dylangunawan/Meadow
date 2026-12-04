@@ -31,13 +31,20 @@ pub enum ToolChoice {
     SprayPaint,
     Pencil,
     Fill,
+    Text,
     Flood,
     FloodLava,
     Sponge,
+    Eyedropper,
     Height,
     Flatten,
     Smooth,
+    RaiseMountain,
     Spawn,
+    RaiseRotatedPyramid,
+    RaisePyramid,
+    EditSelection,
+    CopySelection,
     // Meadow extras
     SetHeight,
     Roughen,
@@ -67,19 +74,122 @@ pub enum PaintKind {
     Biome,
 }
 
+/// Per-tool options (WorldPainter's Tool Settings panel).
+#[derive(Debug, Clone)]
+pub struct ToolOptions {
+    /// "Apply theme" for Height, Flatten, Smooth and Raise Mountain (each has its own).
+    pub theme_height: bool,
+    pub theme_flatten: bool,
+    pub theme_smooth: bool,
+    pub theme_mountain: bool,
+    pub flatten_mode: meadow_core::ops::FlattenMode,
+    /// Fill: raise the clicked area instead of painting it.
+    pub fill_raise: bool,
+    pub fill_raise_paint: bool,
+    pub fill_raise_theme: bool,
+    pub copy: meadow_core::selection::CopyOptions,
+}
+
+impl Default for ToolOptions {
+    fn default() -> Self {
+        ToolOptions {
+            theme_height: false,
+            theme_flatten: false,
+            theme_smooth: false,
+            theme_mountain: false,
+            flatten_mode: Default::default(),
+            fill_raise: false,
+            fill_raise_paint: false,
+            fill_raise_theme: false,
+            copy: Default::default(),
+        }
+    }
+}
+
+/// WorldPainter's image overlay (View › Configure view).
+pub struct ImageOverlay {
+    pub path: std::path::PathBuf,
+    pub tex: egui::TextureHandle,
+    pub size: [usize; 2],
+    /// World position of the image's top-left corner.
+    pub x: i32,
+    pub y: i32,
+    /// Percent: 100 = one pixel per block.
+    pub scale: f32,
+    pub transparency: f32,
+    pub show: bool,
+}
+
+/// What the eyedropper's pick is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickFor {
+    /// Select it as the paint (the Eyedropper tool).
+    Paint,
+    /// Set the brush filter's "only on" (or with `except`, "except on").
+    Filter { except: bool },
+    /// The same for the Global Operations dialog's filter.
+    GlobalFilter { except: bool },
+}
+
+/// A pending eyedropper pick: the column clicked and where to show the choices.
+#[derive(Debug, Clone)]
+pub struct Eyedrop {
+    pub x: i32,
+    pub y: i32,
+    pub pos: egui::Pos2,
+    pub target: PickFor,
+}
+
+/// One cell of WorldPainter's tool palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteEntry {
+    Tool(ToolChoice),
+    GlobalOps,
+    ClearSelection,
+}
+
 impl ToolChoice {
+    /// WorldPainter's tools.
+    pub const WORLDPAINTER: [ToolInfo; 17] = [
+        ti(ToolChoice::SprayPaint, "Spray Paint", "Spray Paint: spray the selected terrain, layer or biome (Alt+R)", Some(Key::R)),
+        ti(ToolChoice::Pencil, "Pencil", "Pencil: draw dots and lines with the selected paint (Alt+P)", Some(Key::P)),
+        ti(ToolChoice::Fill, "Fill", "Fill: flood fill an area with the selected paint, or raise it (Alt+L)", Some(Key::L)),
+        ti(ToolChoice::Text, "Text", "Text: write text with the selected paint (Alt+X)", Some(Key::X)),
+        ti(ToolChoice::Flood, "Flood", "Flood: raise the water by one block per click, right-click lowers (Alt+F)", Some(Key::F)),
+        ti(ToolChoice::FloodLava, "Flood Lava", "Flood with Lava: raise lava by one block, or turn water into lava", None),
+        ti(ToolChoice::Sponge, "Sponge", "Sponge: dry up water and lava; right-click resets the water", None),
+        ti(ToolChoice::Eyedropper, "Eyedropper", "Eyedropper: pick a paint from the map (Alt+Y)", Some(Key::Y)),
+        ti(ToolChoice::Height, "Height", "Height: raise the terrain; right-click lowers it (Alt+H)", Some(Key::H)),
+        ti(ToolChoice::Flatten, "Flatten", "Flatten: flatten to the height where the stroke started (Alt+A)", Some(Key::A)),
+        ti(ToolChoice::Smooth, "Smooth", "Smooth: smooth the terrain out (Alt+S)", Some(Key::S)),
+        ti(ToolChoice::RaiseMountain, "Mountain", "Raise Mountain: raise a mountain in the brush's shape; right-click digs a hole (Alt+M)", Some(Key::M)),
+        ti(ToolChoice::Spawn, "Spawn", "Spawn: click to set the spawn point", None),
+        ti(ToolChoice::RaiseRotatedPyramid, "Pyramid 45°", "Raise Rotated Pyramid: a sandstone pyramid turned 45°", None),
+        ti(ToolChoice::RaisePyramid, "Pyramid", "Raise Pyramid: a four-sided sandstone pyramid", None),
+        ti(ToolChoice::EditSelection, "Select", "Edit Selection: add to the selection; right-click removes", None),
+        ti(ToolChoice::CopySelection, "Copy sel.", "Copy Selection: click to copy the selection to the cursor", None),
+    ];
     /// WorldPainter's tool grid (4 columns), in its order.
-    pub const WORLDPAINTER: [ToolInfo; 10] = [
-        ti(ToolChoice::SprayPaint, "Spray Paint", "Spray paint the selected terrain, layer or biome (Alt+R)", Some(Key::R)),
-        ti(ToolChoice::Pencil, "Pencil", "Draw with the selected terrain, layer or biome, hard-edged (Alt+P)", Some(Key::P)),
-        ti(ToolChoice::Fill, "Fill", "Flood fill an area with the selected paint (Alt+L)", Some(Key::L)),
-        ti(ToolChoice::Flood, "Flood", "Click to raise the water by one block, right-click to lower (Alt+F)", Some(Key::F)),
-        ti(ToolChoice::FloodLava, "Flood Lava", "Click to raise lava by one block, or turn water into lava", None),
-        ti(ToolChoice::Sponge, "Sponge", "Dry up water and lava; right-click resets the water level", None),
-        ti(ToolChoice::Height, "Height", "Raise the terrain; right-click lowers it (Alt+H)", Some(Key::H)),
-        ti(ToolChoice::Flatten, "Flatten", "Flatten to the height where the stroke started (Alt+A)", Some(Key::A)),
-        ti(ToolChoice::Smooth, "Smooth", "Smooth the terrain (Alt+S)", Some(Key::S)),
-        ti(ToolChoice::Spawn, "Spawn", "Click to set the spawn point", None),
+    pub const PALETTE: [PaletteEntry; 19] = [
+        PaletteEntry::Tool(ToolChoice::SprayPaint),
+        PaletteEntry::Tool(ToolChoice::Pencil),
+        PaletteEntry::Tool(ToolChoice::Fill),
+        PaletteEntry::Tool(ToolChoice::Text),
+        PaletteEntry::Tool(ToolChoice::Flood),
+        PaletteEntry::Tool(ToolChoice::FloodLava),
+        PaletteEntry::Tool(ToolChoice::Sponge),
+        PaletteEntry::Tool(ToolChoice::Eyedropper),
+        PaletteEntry::Tool(ToolChoice::Height),
+        PaletteEntry::Tool(ToolChoice::Flatten),
+        PaletteEntry::Tool(ToolChoice::Smooth),
+        PaletteEntry::Tool(ToolChoice::RaiseMountain),
+        PaletteEntry::Tool(ToolChoice::Spawn),
+        PaletteEntry::GlobalOps,
+        PaletteEntry::Tool(ToolChoice::RaiseRotatedPyramid),
+        PaletteEntry::Tool(ToolChoice::RaisePyramid),
+        PaletteEntry::Tool(ToolChoice::EditSelection),
+        PaletteEntry::Tool(ToolChoice::CopySelection),
+        PaletteEntry::ClearSelection,
     ];
     pub const EXTRAS: [ToolInfo; 6] = [
         ti(ToolChoice::SetHeight, "Set height", "Move the terrain towards a fixed height", None),
@@ -96,13 +206,34 @@ impl ToolChoice {
         self.info().map(|t| t.name).unwrap_or("No tool")
     }
     pub fn is_click(self) -> bool {
-        matches!(self, ToolChoice::Flood | ToolChoice::FloodLava | ToolChoice::Fill | ToolChoice::Spawn)
+        matches!(self, ToolChoice::Flood | ToolChoice::FloodLava | ToolChoice::Fill | ToolChoice::Spawn | ToolChoice::Text | ToolChoice::Eyedropper | ToolChoice::CopySelection)
     }
     pub fn uses_brush(self) -> bool {
-        !matches!(self, ToolChoice::None | ToolChoice::Flood | ToolChoice::FloodLava | ToolChoice::Fill | ToolChoice::Spawn)
+        !matches!(
+            self,
+            ToolChoice::None
+                | ToolChoice::Flood
+                | ToolChoice::FloodLava
+                | ToolChoice::Fill
+                | ToolChoice::Spawn
+                | ToolChoice::Text
+                | ToolChoice::Eyedropper
+                | ToolChoice::CopySelection
+                | ToolChoice::RaisePyramid
+                | ToolChoice::RaiseRotatedPyramid
+        )
     }
     pub fn uses_paint(self) -> bool {
-        matches!(self, ToolChoice::SprayPaint | ToolChoice::Pencil | ToolChoice::Fill)
+        matches!(self, ToolChoice::SprayPaint | ToolChoice::Pencil | ToolChoice::Fill | ToolChoice::Text)
+    }
+    /// WorldPainter keeps one brush, intensity, rotation and filter for paint tools and another
+    /// for everything else.
+    pub fn is_paint_tool(self) -> bool {
+        self.uses_paint()
+    }
+    /// The tool has a filter (WorldPainter's "filtered operations").
+    pub fn uses_filter(self) -> bool {
+        self.uses_brush() && !matches!(self, ToolChoice::EditSelection | ToolChoice::Tiles)
     }
 }
 
@@ -122,18 +253,42 @@ pub struct MeadowApp {
     pub view3d: Option<View3D>,
     pub preview: Option<ObjectPreview>,
     pub tool: ToolChoice,
+    /// The active brush (paint tools' or the other tools', see `ToolChoice::is_paint_tool`).
     pub brush: Brush,
+    /// The other group's brush (radius is shared).
+    pub other_brush: Brush,
+    /// The active filter (WorldPainter's brush "Options").
+    pub filter: meadow_core::filter::Filter,
+    pub other_filter: meadow_core::filter::Filter,
+    /// Whether `brush`/`filter` currently belong to the paint tools.
+    brush_set_paint: bool,
+    pub opts: ToolOptions,
+    /// Where the last Pencil stroke ended (Shift+click draws a line from it).
+    pencil_last: Option<(f32, f32)>,
+    /// Keyboard modifiers this frame (Pencil lines).
+    modifiers: egui::Modifiers,
+    /// The filter resolved for the current stroke.
+    stroke_filter: Option<meadow_core::filter::PreparedFilter>,
+    /// Click the map to pick a paint (Eyedropper, or "Select on Map" in the filter).
+    pub picking: Option<PickFor>,
+    pub eyedrop: Option<Eyedrop>,
+    pub image_overlay: Option<ImageOverlay>,
+    /// The Text tool's dialog: where to write and the settings.
+    pub text_tool: crate::text::TextTool,
     pub paint_kind: PaintKind,
+    /// Annotation colour (1..=15) painted with the Annotations layer.
+    pub annotation: u8,
     pub terrain: u8,
     pub layer: Option<LayerId>,
     pub biome: u8,
     pub height_level: f32,
     pub water_level: i32,
-    pub mask_filter: Option<usize>,
     pub mask_overlay: bool,
     pub paint_mask_layer: Option<LayerId>,
     /// Layers whose "show" box is unticked.
     pub hidden_layers: Vec<LayerId>,
+    /// WorldPainter's "Solo": show only this layer.
+    pub solo_layer: Option<LayerId>,
     pub stroke: Stroke,
     /// The pointer was over the 3D view last frame (keys go to the 3D view).
     pub hover_3d: bool,
@@ -174,16 +329,29 @@ impl MeadowApp {
             preview,
             tool: ToolChoice::Height,
             brush: Brush::default(),
+            other_brush: Brush::default(),
+            filter: Default::default(),
+            other_filter: Default::default(),
+            brush_set_paint: false,
+            opts: ToolOptions::default(),
+            pencil_last: None,
+            modifiers: Default::default(),
+            stroke_filter: None,
+            picking: None,
+            eyedrop: None,
+            text_tool: Default::default(),
+            image_overlay: None,
             paint_kind: PaintKind::Terrain,
+            annotation: 1,
             terrain: 0,
             layer: Some(LayerId::DECIDUOUS),
             biome: 1,
             height_level: 64.0,
             water_level: 62,
-            mask_filter: None,
             mask_overlay: false,
             paint_mask_layer: None,
             hidden_layers: Vec::new(),
+            solo_layer: None,
             stroke: Stroke::default(),
             hover_3d: false,
             last_shortcut_frame: u64::MAX,
@@ -201,6 +369,10 @@ impl MeadowApp {
         };
         if imported > 0 {
             app.toast(format!("Loaded {imported} imported blocks and colours"));
+        }
+        let brushes = crate::settings::load_custom_brushes();
+        if brushes > 0 {
+            log::info!("Loaded {brushes} custom brushes");
         }
         // Like WorldPainter's colour scheme: use the real block colours from the user's own
         // Minecraft installation (checked once; View > Change colour scheme redoes it).
@@ -244,6 +416,41 @@ impl MeadowApp {
         self.world.dimension(self.dim).unwrap_or_else(|| self.world.surface())
     }
 
+    /// Switch tools. Paint tools and the other tools each keep their own brush, intensity,
+    /// rotation and filter, as in WorldPainter; the radius is shared.
+    pub fn set_tool(&mut self, t: ToolChoice) {
+        if t != ToolChoice::None && t.is_paint_tool() != self.brush_set_paint {
+            let radius = self.brush.radius;
+            std::mem::swap(&mut self.brush, &mut self.other_brush);
+            std::mem::swap(&mut self.filter, &mut self.other_filter);
+            self.brush.radius = radius;
+            self.brush_set_paint = t.is_paint_tool();
+        }
+        if t == ToolChoice::CopySelection && !meadow_core::selection::has_selection(self.dim()) {
+            self.status = "Make a selection first (Edit Selection tool)".into();
+            return;
+        }
+        self.picking = (t == ToolChoice::Eyedropper).then_some(PickFor::Paint);
+        self.eyedrop = None;
+        self.tool = t;
+    }
+
+    /// The custom mask the active filter is limited to, if any (highlighted on the map).
+    pub fn active_mask(&self) -> Option<usize> {
+        self.filter.only_on.iter().find_map(|i| match i {
+            meadow_core::filter::FilterItem::Mask(m) => Some(*m),
+            _ => None,
+        })
+    }
+
+    /// Limit the active filter to a custom mask (or with `None`, drop the mask).
+    pub fn set_mask_filter(&mut self, mask: Option<usize>) {
+        self.filter.only_on.retain(|i| !matches!(i, meadow_core::filter::FilterItem::Mask(_)));
+        if let Some(m) = mask {
+            self.filter.only_on.push(meadow_core::filter::FilterItem::Mask(m));
+        }
+    }
+
     /// World definitions (layers, terrains, masks) changed: refresh caches and previews.
     pub fn defs_changed(&mut self) {
         self.defs_gen += 1;
@@ -264,7 +471,8 @@ impl MeadowApp {
         }
         self.defs_changed();
         self.world.dirty = false;
-        self.mask_filter = None;
+        self.filter = Default::default();
+        self.other_filter = Default::default();
     }
 
     pub fn open_world(&mut self, path: &std::path::Path) {
@@ -307,7 +515,7 @@ impl MeadowApp {
             PaintKind::Layer => {
                 let d: LayerDef = self.world.layer(self.layer?)?.clone();
                 match d.kind {
-                    LayerKind::Annotations => Paint::Discrete { layer: d.id, value: 1, default: 0 },
+                    LayerKind::Annotations => Paint::Discrete { layer: d.id, value: self.annotation.clamp(1, 15), default: 0 },
                     _ => Paint::Layer { layer: d.id, bits: d.is_bits(), default: d.default },
                 }
             }
@@ -318,6 +526,7 @@ impl MeadowApp {
         match self.paint_kind {
             PaintKind::Terrain => self.world.terrain(self.terrain).name.clone(),
             PaintKind::Biome => meadow_blocks::biomes().by_numeric(self.biome).map(|b| b.name.clone()).unwrap_or_default(),
+            PaintKind::Layer if self.layer == Some(LayerId::ANNOTATIONS) => format!("{} annotations", meadow_core::layer::annotation_color_name(self.annotation)),
             PaintKind::Layer => self.layer.and_then(|l| self.world.layer(l)).map(|l| l.name.clone()).unwrap_or_else(|| "none".into()),
         }
     }
@@ -327,14 +536,26 @@ impl MeadowApp {
     pub fn select_paint(&mut self, kind: PaintKind) {
         self.paint_kind = kind;
         if !self.tool.uses_paint() {
-            self.tool = ToolChoice::SprayPaint;
+            self.set_tool(ToolChoice::SprayPaint);
         }
     }
 
     fn core_tool(&self, inverse: bool) -> Option<Tool> {
         let default_water = self.dim().default_water_level;
         Some(match self.tool {
-            ToolChoice::None | ToolChoice::Fill | ToolChoice::Flood | ToolChoice::FloodLava | ToolChoice::Spawn | ToolChoice::Tiles => return None,
+            ToolChoice::None
+            | ToolChoice::Fill
+            | ToolChoice::Flood
+            | ToolChoice::FloodLava
+            | ToolChoice::Spawn
+            | ToolChoice::Tiles
+            | ToolChoice::Text
+            | ToolChoice::Eyedropper
+            | ToolChoice::CopySelection => return None,
+            ToolChoice::RaiseMountain => Tool::Mountain { inverse },
+            ToolChoice::RaisePyramid => Tool::Pyramid { rotated: false },
+            ToolChoice::RaiseRotatedPyramid => Tool::Pyramid { rotated: true },
+            ToolChoice::EditSelection => Tool::Select { remove: inverse },
             ToolChoice::SprayPaint => Tool::Paint { paint: self.current_paint()?, mode: PaintMode::Spray, remove: inverse },
             ToolChoice::Pencil => Tool::Paint { paint: self.current_paint()?, mode: PaintMode::Pencil, remove: inverse },
             ToolChoice::Height => {
@@ -344,7 +565,7 @@ impl MeadowApp {
                     Tool::Raise
                 }
             }
-            ToolChoice::Flatten => Tool::Flatten,
+            ToolChoice::Flatten => Tool::Flatten(self.opts.flatten_mode),
             ToolChoice::Smooth => Tool::Smooth,
             ToolChoice::Sponge => {
                 if inverse {
@@ -383,16 +604,38 @@ impl MeadowApp {
         }
         let kind = self.dim;
         let brush = self.brush;
-        let mask_idx = self.mask_filter;
         let base = self.height_level;
-        let World { dimensions, masks, .. } = &mut self.world;
+        // Pencil: Shift+click draws a straight line from the last point, Ctrl snaps it to 45°.
+        let (mut from, mut to) = (from, to);
+        if self.tool == ToolChoice::Pencil {
+            if first && self.modifiers.shift
+                && let Some(last) = self.pencil_last
+            {
+                from = last;
+                if self.modifiers.command || self.modifiers.ctrl {
+                    to = snap_45(last, to);
+                }
+            }
+            self.pencil_last = Some(to);
+        }
+        if first {
+            self.stroke_filter = (self.tool.uses_filter() && self.filter.is_active()).then(|| self.filter.prepare(&self.world));
+        }
+        let apply_theme = match self.tool {
+            ToolChoice::Height => self.opts.theme_height,
+            ToolChoice::Flatten => self.opts.theme_flatten,
+            ToolChoice::Smooth => self.opts.theme_smooth,
+            ToolChoice::RaiseMountain => self.opts.theme_mountain,
+            _ => false,
+        };
+        let World { dimensions, .. } = &mut self.world;
         let Some(dim) = dimensions.iter_mut().find(|d| d.kind == kind) else { return };
         if first {
             let name = tool.as_ref().map(|t| t.name()).unwrap_or("Tiles");
             dim.begin_op(name);
-            self.stroke = Stroke::default();
+            self.stroke = Stroke { apply_theme, ..Stroke::default() };
         }
-        let mask = mask_idx.and_then(|i| masks.get(i));
+        let filter = self.stroke_filter.as_ref();
         let dist = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
         let spacing = (brush.radius * 0.3).max(1.0);
         let steps = ((dist / spacing).ceil() as usize).clamp(1, 256);
@@ -415,10 +658,11 @@ impl MeadowApp {
                 continue;
             }
             let step_dt = if continuous { dt / steps as f32 } else { 1.0 };
-            if !continuous && k < steps && first {
+            // A new stroke starts with a single application, except Shift+click Pencil lines.
+            if !continuous && k < steps && first && !(self.tool == ToolChoice::Pencil && self.modifiers.shift) {
                 continue;
             }
-            ops::apply(dim, tool.as_ref().unwrap(), &brush, x, y, step_dt, mask, &mut self.stroke);
+            ops::apply(dim, tool.as_ref().unwrap(), &brush, x, y, step_dt, filter, &mut self.stroke);
         }
         self.world.dirty = true;
     }
@@ -446,6 +690,37 @@ impl MeadowApp {
                 };
                 self.world.dirty = true;
             }
+            ToolChoice::Fill if self.opts.fill_raise => {
+                let then = if self.opts.fill_raise_theme {
+                    ops::RaiseFill::ApplyTheme
+                } else if let (true, Some(p)) = (self.opts.fill_raise_paint, self.current_paint()) {
+                    ops::RaiseFill::ApplyPaint(p)
+                } else {
+                    ops::RaiseFill::Only
+                };
+                let d = self.dim_mut();
+                d.begin_op("Raise terrain");
+                let n = ops::fill_raise(d, x, y, then, 16_000_000);
+                d.end_op();
+                self.status = format!("Raised {n} columns");
+                self.world.dirty = true;
+            }
+            ToolChoice::Text => {
+                if self.current_paint().is_none() {
+                    self.status = "Pick a terrain, layer or biome to write with".into();
+                    return;
+                }
+                self.text_tool.open_at(x, y);
+            }
+            ToolChoice::CopySelection => {
+                let opts = self.opts.copy;
+                let d = self.dim_mut();
+                d.begin_op("Copy selection");
+                let n = meadow_core::selection::copy(d, x, y, &opts);
+                d.end_op();
+                self.status = format!("Copied {n} columns");
+                self.world.dirty = true;
+            }
             ToolChoice::Fill => {
                 let Some(paint) = self.current_paint() else {
                     self.status = "Pick a terrain, layer or biome to fill with".into();
@@ -465,6 +740,38 @@ impl MeadowApp {
             }
             _ => {}
         }
+    }
+
+    /// Clear Selection.
+    pub fn clear_selection(&mut self) {
+        let d = self.dim_mut();
+        if !meadow_core::selection::has_selection(d) {
+            self.status = "There is no selection".into();
+            return;
+        }
+        d.begin_op("Clear selection");
+        meadow_core::selection::clear(d);
+        d.end_op();
+        if self.tool == ToolChoice::CopySelection {
+            self.set_tool(ToolChoice::None);
+        }
+        self.world.dirty = true;
+    }
+
+    /// Write the Text tool's text at its position with the current paint.
+    pub fn draw_text(&mut self) {
+        let Some(paint) = self.current_paint() else { return };
+        let Some((x, y)) = self.text_tool.at else { return };
+        let cols = self.text_tool.rasterize();
+        if cols.is_empty() {
+            return;
+        }
+        let d = self.dim_mut();
+        d.begin_op("Text");
+        let n = ops::paint_columns(d, cols.iter().map(|(dx, dy)| (x + dx, y + dy)), &paint);
+        d.end_op();
+        self.status = format!("Wrote {n} columns");
+        self.world.dirty = true;
     }
 
     pub fn undo(&mut self) {
@@ -518,11 +825,11 @@ impl MeadowApp {
             self.dialogs.fill.open = true;
         }
         if fire(sc(cmd, Key::T)) {
-            self.tool = ToolChoice::Tiles;
+            self.set_tool(ToolChoice::Tiles);
             self.status = "Add tiles by painting; right-click removes them".into();
         }
         if fire(sc(cmd, Key::P)) {
-            self.dialogs.world_settings.open_for(&self.world);
+            self.dialogs.world_settings.open_for(&self.world, self.dim);
         }
         if fire(sc(cmd, Key::V)) {
             self.dialogs.configure_view = true;
@@ -555,7 +862,7 @@ impl MeadowApp {
             if let Some(k) = info.key
                 && fire(sc(Modifiers::ALT, k))
             {
-                self.tool = info.tool;
+                self.set_tool(info.tool);
                 self.status = format!("{} tool", self.tool.name());
             }
         }
@@ -611,8 +918,14 @@ impl MeadowApp {
                     }
                 }
                 Key::Escape => {
-                    self.tool = ToolChoice::None;
-                    self.status = "No tool selected".into();
+                    if self.eyedrop.is_some() || (self.picking.is_some() && self.tool != ToolChoice::Eyedropper) {
+                        self.eyedrop = None;
+                        self.picking = None;
+                        self.status = "Cancelled".into();
+                    } else {
+                        self.set_tool(ToolChoice::None);
+                        self.status = "No tool selected".into();
+                    }
                 }
                 Key::OpenBracket => self.brush.radius = (self.brush.radius / 1.1).floor().max(0.0),
                 Key::CloseBracket => self.brush.radius = (self.brush.radius * 1.1).ceil().min(crate::map2d::MAX_RADIUS),
@@ -628,6 +941,91 @@ impl MeadowApp {
                 _ => {}
             }
         }
+    }
+
+    /// WorldPainter's toolbar.
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let ppp = ui.ctx().pixels_per_point();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let b = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(text).small())).on_hover_text(tip).clicked();
+            let t = |ui: &mut egui::Ui, on: &mut bool, text: &str, tip: &str| {
+                ui.toggle_value(on, RichText::new(text).small()).on_hover_text(tip);
+            };
+            if b(ui, "New", "New world (Ctrl+N)") {
+                self.dialogs.new_world.open = true;
+            }
+            if b(ui, "Open", "Open a world (Ctrl+O)") {
+                self.dialogs.open_file = true;
+            }
+            if b(ui, "Save", "Save the world (Ctrl+S)") {
+                self.save_world(None);
+            }
+            if b(ui, "Export", "Export as a Minecraft map (Ctrl+E)") {
+                self.dialogs.export.open = true;
+            }
+            ui.separator();
+            if b(ui, "Undo", "Undo (Ctrl+Z)") {
+                self.undo();
+            }
+            if b(ui, "Redo", "Redo (Ctrl+Y)") {
+                self.redo();
+            }
+            ui.separator();
+            if b(ui, "Zoom −", "Zoom out (Ctrl+−)") {
+                self.map.zoom_keyboard(-1, ppp);
+            }
+            if b(ui, "1:1", "Reset zoom (Ctrl+0)") {
+                let z = self.map.zoom;
+                self.map.zoom_keyboard(-z, ppp);
+            }
+            if b(ui, "Zoom +", "Zoom in (Ctrl++)") {
+                self.map.zoom_keyboard(1, ppp);
+            }
+            ui.separator();
+            if b(ui, "Dimension", "Dimension properties (Ctrl+P)") {
+                self.dialogs.world_settings.open_for(&self.world, self.dim);
+            }
+            if b(ui, "Height", "Change height") {
+                self.dialogs.world_ops.change_height = true;
+            }
+            if b(ui, "Rotate", "Rotate") {
+                self.dialogs.world_ops.rotate = true;
+            }
+            if b(ui, "Shift", "Shift") {
+                self.dialogs.world_ops.shift = true;
+            }
+            if b(ui, "Scale", "Scale") {
+                self.dialogs.resize.open = true;
+            }
+            if b(ui, "Tiles", "Edit tiles (Ctrl+T)") {
+                self.set_tool(ToolChoice::Tiles);
+            }
+            ui.separator();
+            if b(ui, "Spawn", "Move to spawn") {
+                self.map.center = (self.world.spawn.0 as f64, self.world.spawn.1 as f64);
+            }
+            if b(ui, "Origin", "Move to origin") {
+                self.map.center = (0.0, 0.0);
+            }
+            ui.separator();
+            t(ui, &mut self.settings.show_grid, "Grid", "Show the grid (Ctrl+G is Global operations in Meadow and WorldPainter)");
+            t(ui, &mut self.settings.contours, "Contours", "Show contour lines");
+            t(ui, &mut self.settings.show_layer_overlays, "Overlays", "Show the layers on the map");
+            t(ui, &mut self.settings.show_view_distance, "View dist.", "Show Minecraft's render distance around the cursor");
+            t(ui, &mut self.settings.show_walking_distance, "Walking", "Show how far you can walk in 5 minutes, a day, and a day and night");
+            ui.separator();
+            if b(ui, "Light L", "Rotate the light anticlockwise (L)") {
+                self.settings.light = self.settings.light.left();
+            }
+            if b(ui, "Light R", "Rotate the light clockwise (R)") {
+                self.settings.light = self.settings.light.right();
+            }
+            ui.separator();
+            if b(ui, "Help", "Keyboard and mouse (F1)") {
+                self.dialogs.help = true;
+            }
+        });
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -669,6 +1067,30 @@ impl MeadowApp {
                         self.dialogs.import.pick_file();
                         ui.close();
                     }
+                    if ui.button("Layer from file…").on_hover_text("A layer exported from another Meadow world").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Meadow layer", &[crate::world_dialogs::files::LAYER_EXT]).pick_file() {
+                            match crate::world_dialogs::files::import_layer(&mut self.world, &p) {
+                                Ok(_) => {
+                                    self.defs_changed();
+                                    self.toast(format!("Imported layer from {}", p.display()));
+                                }
+                                Err(e) => self.error(e),
+                            }
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Custom terrain from file…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Meadow terrain", &[crate::world_dialogs::files::TERRAIN_EXT]).pick_file() {
+                            match crate::world_dialogs::files::import_terrain(&mut self.world, &p) {
+                                Ok(_) => {
+                                    self.defs_changed();
+                                    self.toast(format!("Imported terrain from {}", p.display()));
+                                }
+                                Err(e) => self.error(e),
+                            }
+                        }
+                        ui.close();
+                    }
                     if ui.button("Mask from image…").clicked() {
                         self.dialogs.mask_from_image();
                         ui.close();
@@ -685,13 +1107,12 @@ impl MeadowApp {
                         self.dialogs.export.open = true;
                         ui.close();
                     }
-                    if ui.button("Height map (16-bit PNG)…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).save_file() {
-                            match meadow_core::heightmap::export_png16(self.dim(), &p) {
-                                Ok(()) => self.toast(format!("Wrote {}", p.display())),
-                                Err(e) => self.error(format!("{e:#}")),
-                            }
-                        }
+                    if ui.button("As image file…").on_hover_text("The map as you see it, one pixel per block").clicked() {
+                        self.dialogs.world_ops.export_image = true;
+                        ui.close();
+                    }
+                    if ui.button("As height map…").on_hover_text("16-bit greyscale PNG: 1:1, 1:256 or full range").clicked() {
+                        self.dialogs.world_ops.export_heightmap = true;
                         ui.close();
                     }
                 });
@@ -712,10 +1133,45 @@ impl MeadowApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("World settings…").clicked() {
-                    self.dialogs.world_settings.open_for(&self.world);
+                if ui.add(egui::Button::new("World settings…").shortcut_text("Ctrl+P")).clicked() {
+                    self.dialogs.world_settings.open_for(&self.world, self.dim);
                     ui.close();
                 }
+                ui.separator();
+                let wo = &mut self.dialogs.world_ops;
+                if ui.button("Change height…").clicked() {
+                    wo.change_height = true;
+                    ui.close();
+                }
+                if ui.button("Rotate…").clicked() {
+                    wo.rotate = true;
+                    ui.close();
+                }
+                if ui.button("Shift…").clicked() {
+                    wo.shift = true;
+                    ui.close();
+                }
+                if ui.button("Scale…").clicked() {
+                    self.dialogs.resize.open = true;
+                    ui.close();
+                }
+                if ui.add(egui::Button::new("Global operations…").shortcut_text("Ctrl+G")).clicked() {
+                    self.dialogs.fill.open = true;
+                    ui.close();
+                }
+                if ui.add(egui::Button::new("Edit tiles").shortcut_text("Ctrl+T")).on_hover_text("Add tiles by painting; right-click removes them").clicked() {
+                    self.set_tool(ToolChoice::Tiles);
+                    ui.close();
+                }
+                if ui.button("Delete unused layers…").clicked() {
+                    self.dialogs.world_ops.delete_layers = true;
+                    ui.close();
+                }
+                if ui.add_enabled(meadow_core::selection::has_selection(self.dim()), egui::Button::new("Clear selection")).clicked() {
+                    self.clear_selection();
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Preferences…").clicked() {
                     self.dialogs.settings_open = true;
                     ui.close();
@@ -765,6 +1221,13 @@ impl MeadowApp {
                     self.dialogs.configure_view = true;
                     ui.close();
                 }
+                ui.checkbox(&mut self.settings.show_view_distance, "View distance");
+                ui.checkbox(&mut self.settings.show_walking_distance, "Walking distance");
+                ui.checkbox(&mut self.settings.show_toolbar, "Toolbar");
+                if ui.button("View world history…").on_hover_text("The edits you can undo and redo").clicked() {
+                    self.dialogs.history = true;
+                    ui.close();
+                }
                 if ui.button("Move to spawn").clicked() {
                     self.map.center = (self.world.spawn.0 as f64, self.world.spawn.1 as f64);
                     ui.close();
@@ -807,8 +1270,23 @@ impl MeadowApp {
                     self.dialogs.remap.open_for(&snap);
                     ui.close();
                 }
-                if ui.button("Fill / clear through mask…").clicked() {
+                if ui.add(egui::Button::new("Global operations…").shortcut_text("Ctrl+G")).clicked() {
                     self.dialogs.fill.open = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Open custom brushes folder").on_hover_text("Put greyscale images here (sub-folders become separate groups), then reload").clicked() {
+                    if let Some(d) = crate::settings::brushes_dir()
+                        && let Err(e) = crate::settings::open_folder(&d)
+                    {
+                        self.error(format!("Couldn't open {}: {e}", d.display()));
+                    }
+                    ui.close();
+                }
+                if ui.button("Reload custom brushes").clicked() {
+                    let n = crate::settings::load_custom_brushes();
+                    self.brush_icons.clear();
+                    self.status = format!("{n} custom brushes");
                     ui.close();
                 }
                 ui.separator();
@@ -832,6 +1310,13 @@ impl MeadowApp {
                             self.dim = kind;
                             self.frame_map = true;
                         }
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for kind in [DimensionKind::Nether, DimensionKind::End] {
+                    if self.world.dimension(kind).is_some() && ui.button(format!("Remove {}…", kind.name())).clicked() {
+                        self.dialogs.world_ops.remove_dim = Some(kind);
                         ui.close();
                     }
                 }
@@ -944,6 +1429,10 @@ impl MeadowApp {
         if !self.settings.show_layer_overlays {
             return Vec::new();
         }
+        // Solo: only the soloed layer.
+        if let Some(solo) = self.solo_layer {
+            return vec![solo];
+        }
         let mut v: Vec<&LayerDef> = self
             .world
             .layers
@@ -955,18 +1444,25 @@ impl MeadowApp {
         v.into_iter().map(|l| l.id).collect()
     }
 
-    fn map_view(&mut self, ui: &mut egui::Ui) {
-        let style = MapStyle {
+    /// The 2D map's look, from the view settings.
+    pub fn map_style(&self) -> MapStyle {
+        MapStyle {
+            terrain_mode: self.settings.terrain_mode,
             light: self.settings.light,
             hillshade: self.settings.hillshade,
             contours: self.settings.contours,
             contour_spacing: self.settings.contour_spacing,
             layers: self.visible_layers(),
-            mask: if self.mask_overlay { self.mask_filter.and_then(|i| self.world.masks.get(i).cloned()) } else { None },
+            mask: if self.mask_overlay { self.active_mask().and_then(|i| self.world.masks.get(i).cloned()) } else { None },
             background: self.settings.background,
             defs_gen: self.defs_gen,
             colors_gen: meadow_blocks::registry().read().generation(),
-        };
+        }
+    }
+
+    fn map_view(&mut self, ui: &mut egui::Ui) {
+        self.modifiers = ui.input(|i| i.modifiers);
+        let style = self.map_style();
         let ppp = ui.ctx().pixels_per_point();
         if self.frame_map {
             let size = ui.available_size();
@@ -982,6 +1478,11 @@ impl MeadowApp {
             let [r, g, b] = self.settings.brush_overlay_color;
             (tex.id(), egui::Color32::from_rgba_unmultiplied(r, g, b, (self.settings.brush_overlay.clamp(0.0, 1.0) * 255.0).round() as u8))
         });
+        let picking = self.picking.is_some();
+        let copy_outline = (self.tool == ToolChoice::CopySelection)
+            .then(|| self.world.dimension(self.dim).and_then(meadow_core::selection::bounds))
+            .flatten()
+            .map(|(x0, y0, x1, y1)| (x1 - x0, y1 - y0));
         let kind = self.dim;
         let Some(dim) = self.world.dimension(kind) else { return };
         let action = self.map.ui(
@@ -993,15 +1494,26 @@ impl MeadowApp {
                 brush: &mut self.brush,
                 show_grid: self.settings.show_grid,
                 grid_size: self.settings.grid_size,
-                click_tool: self.tool.is_click(),
-                tool_active: self.tool != ToolChoice::None,
-                brush_tool: self.tool.uses_brush(),
-                brush_overlay,
+                click_tool: self.tool.is_click() || picking,
+                tool_active: self.tool != ToolChoice::None || picking,
+                brush_tool: self.tool.uses_brush() && !picking,
+                brush_overlay: if picking { None } else { brush_overlay },
+                copy_outline,
+                view_distance: self.settings.show_view_distance.then_some(self.settings.view_distance_chunks as f32 * 16.0),
+                image_overlay: self.image_overlay.as_ref().filter(|o| o.show).map(|o| {
+                    let s = o.scale / 100.0;
+                    (o.tex.id(), [o.x as f32, o.y as f32, o.x as f32 + o.size[0] as f32 * s, o.y as f32 + o.size[1] as f32 * s], 1.0 - o.transparency / 100.0)
+                }),
+                walking_distance: self.settings.show_walking_distance,
             },
         );
         match action {
             MapAction::Paint { from, to, dt, first, inverse } => self.paint(from, to, dt, first, inverse),
             MapAction::EndPaint => self.end_paint(),
+            MapAction::Click { x, y, .. } if picking => {
+                let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
+                self.eyedrop = Some(Eyedrop { x, y, pos, target: self.picking.unwrap_or(PickFor::Paint) });
+            }
             MapAction::Click { x, y, inverse } => self.click(x, y, inverse),
             MapAction::None => {}
         }
@@ -1188,6 +1700,9 @@ impl eframe::App for MeadowApp {
             }
         }
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        if self.settings.show_toolbar {
+            egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         self.side_panels(ui);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.central(ui));
@@ -1215,4 +1730,15 @@ impl eframe::App for MeadowApp {
     fn on_exit(&mut self) {
         self.settings.save();
     }
+}
+
+/// Snap `to` onto the nearest of the four axes through `from` (horizontal, vertical and the two
+/// diagonals), like WorldPainter's Pencil with Ctrl.
+fn snap_45(from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let a = dy.atan2(dx);
+    let step = std::f32::consts::FRAC_PI_4;
+    let snapped = (a / step).round() * step;
+    let len = dx * snapped.cos() + dy * snapped.sin();
+    (from.0 + len * snapped.cos(), from.1 + len * snapped.sin())
 }
